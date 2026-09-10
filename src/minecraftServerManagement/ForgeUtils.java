@@ -660,16 +660,30 @@ public final class ForgeUtils
 
 	/**
 	 * Version de Minecraft de un servidor instalado, o null si no se reconoce.
-	 * Fuente primaria: la carpeta {@code versions/} que deja el instalador del
-	 * server (contiene un directorio por version, en la practica uno solo).
+	 * Fuente primaria: la carpeta {@code versions/} que deja el instalador de
+	 * Forge y Fabric (un directorio por version, en la practica uno solo). NeoForge
+	 * no la crea: ahi la version esta en {@code libraries/net/minecraft/server/}.
 	 */
 	public static String getMinecraftVersion( Path serverDirectory )
 	{
 		String result = null;
-		Path versions = serverDirectory == null ? null : serverDirectory.resolve( "versions" );
-		if( versions != null && Files.isDirectory( versions ) )
+		if( serverDirectory != null )
 		{
-			try (var entries = Files.list( versions ))
+			result = newestVersionDirectory( serverDirectory.resolve( "versions" ) );
+			if( result == null )
+				result = newestVersionDirectory( serverDirectory.resolve( "libraries" ).resolve( "net" )
+						.resolve( "minecraft" ).resolve( "server" ) );
+		}
+		return result;
+	}
+
+	/** El nombre de directorio con pinta de version mas alto dentro de {@code parent}, o null. */
+	private static String newestVersionDirectory( Path parent )
+	{
+		String result = null;
+		if( Files.isDirectory( parent ) )
+		{
+			try (var entries = Files.list( parent ))
 			{
 				result = entries
 						.map( entry -> entry.getFileName().toString() )
@@ -680,7 +694,7 @@ public final class ForgeUtils
 			}
 			catch( IOException unreadable )
 			{
-				// Sin acceso a versions/ simplemente no se publica la version
+				// Sin acceso a la carpeta simplemente no se publica la version
 			}
 		}
 		return result;

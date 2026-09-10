@@ -81,6 +81,20 @@ class ForgeUtilsTest
 	}
 
 	@Test
+	void detectsNeoForgeAndItsMinecraftVersionFromTheLibrariesTree() throws Exception
+	{
+		// NeoForge no crea versions/: la version vive en libraries/net/minecraft/server
+		Path server = Files.createDirectories( temporaryDirectory.resolve( "neoforge-server" ) );
+		Files.createDirectories( server.resolve( "libraries/net/minecraft/server/1.21.1" ) );
+		Files.createDirectories( server.resolve( "libraries/net/minecraft/server/1.21.1-20240808.144430" ) );
+		Files.createDirectories( server.resolve( "libraries/net/neoforged/neoforge/21.1.250" ) );
+
+		assertEquals( "1.21.1", ForgeUtils.getMinecraftVersion( server ) );
+		assertEquals( LoaderKind.NEOFORGE, LoaderKind.detect( server ) );
+		assertEquals( "NeoForge", LoaderKind.detect( server ).displayName() );
+	}
+
+	@Test
 	void readsAndUpdatesRamWithoutDependingOnCurrentlyFreeMemory() throws Exception
 	{
 		Path server = Files.createDirectories( temporaryDirectory.resolve( "ram-server" ) );
