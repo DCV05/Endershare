@@ -233,6 +233,96 @@ class WorldDivergenceRecoveryTest
 				"la configuracion de esta maquina no debe aparecer como cambio del mundo" );
 	}
 
+	/**
+	 * La noche del 29-ago-2026: una copia con una sesión vieja sin respaldar
+	 * arranca días después de que otros peers jugaran y subieran. Su backup de
+	 * arranque jamás debe decidir contra el mundo confirmado: se alinea solo,
+	 * el mundo de los demás se conserva y lo local acaba en una rama snapshot.
+	 */
+	@Test
+	void aStaleStartupBackupNeverOverwritesTheConfirmedWorld() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "mundo del jueves" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+
+		// Los demas juegan el viernes y suben sus sesiones
+		writeWorld( hostWorld, "sesion del viernes de los peers" );
+		backup( hostWorld );
+
+		// La copia rancia guarda en disco su sesion del jueves, nunca respaldada
+		writeWorld( guestWorld, "sesion de bots del jueves por la noche" );
+
+		// Backup SIN autoridad de host: el que corre al abrir la aplicacion
+		GitUtils.PrivateBackupSetupResult setup = GitUtils.configurePrivateBackup( guestWorld, "farmland", false );
+
+		assertTrue( setup.success(), setup.message() );
+		// El mundo confirmado manda, en GitHub y en el disco de la copia rancia
+		assertEquals( "sesion del viernes de los peers", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+		assertEquals( "sesion del viernes de los peers", Files.readString( guestWorld.resolve( "world/r.0.0.mca" ) ) );
+		// Y la sesion vieja no se ha perdido: vive en su rama de snapshot
+		String snapshot = branchNames( guestWorld ).stream()
+				.filter( name -> name.startsWith( "endershare-local-snapshot-" ) )
+				.findFirst().orElse( "" );
+		assertFalse( snapshot.isEmpty(), "la sesion local sin respaldar debe conservarse en una rama" );
+		assertEquals( "sesion de bots del jueves por la noche", fileInBranch( guestWorld, snapshot, "world/r.0.0.mca" ) );
+	}
+
+	/**
+	 * La otra cara: el host ACTIVO conserva su autoridad. Si un peer cuela un
+	 * push mientras él hospeda, el estado vivo del host gana el conflicto.
+	 */
+	@Test
+	void theActiveHostWinsConflictsWhenARemotePushRaces() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+
+		// Un peer empuja por fuera mientras el host tiene el mundo vivo en RAM
+		writeWorld( guestWorld, "push colado de un peer" );
+		commitEverything( guestWorld, "push del peer" );
+		try (Git git = Git.open( guestWorld.toFile() ))
+		{
+			git.push().call();
+		}
+
+		writeWorld( hostWorld, "estado vivo del host" );
+		GitUtils.BackupPushResult backup = GitUtils.commitAndPush( hostWorld, false, true );
+
+		assertTrue( backup.success(), backup.message() );
+		assertEquals( "estado vivo del host", fileInBranch( gitHub, "master", "world/r.0.0.mca" ),
+				"la maquina que corre el mundo manda sobre su estado actual" );
+	}
+
+	/**
+	 * Backstop del incidente: aunque un llamador futuro salte la alineación,
+	 * un respaldo sin autoridad y por detrás ni siquiera commitea.
+	 */
+	@Test
+	void aBackupWithoutAuthorityRefusesToCommitBehindTheRemote() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "v1" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( hostWorld, "v2" );
+		backup( hostWorld );
+
+		writeWorld( guestWorld, "cambios rancios" );
+		int commitsBefore = commitCount( guestWorld );
+
+		GitUtils.BackupPushResult result = GitUtils.commitAndPush( guestWorld, false );
+
+		assertFalse( result.success(), "por detras y sin autoridad no hay nada que respaldar" );
+		assertEquals( commitsBefore, commitCount( guestWorld ),
+				"no debe crear el commit que hace irreversible la divergencia" );
+		assertEquals( "v2", fileInBranch( gitHub, "master", "world/r.0.0.mca" ),
+				"GitHub conserva el mundo confirmado" );
+	}
+
 	// ---- Utilidades --------------------------------------------------------
 
 	/** Una carpeta de servidor ya enlazada al "GitHub" de la prueba. */

@@ -152,6 +152,12 @@ public final class MainFrame
 	public static void main( String[] args )
 	{
 
+		// Un Error (quedarse sin memoria empaquetando un mundo, por ejemplo) no es
+		// Exception: se escapa de todos los catch, mata el hilo en silencio y deja el
+		// panel eternamente en SYNCING. Aqui al menos queda registrado
+		Thread.setDefaultUncaughtExceptionHandler( ( deadThread, failure ) ->
+				app.Log.event( "UNCAUGHT", "El hilo " + deadThread.getName() + " murio sin recogerlo nadie", failure ) );
+
 		ThemeManager.setupSystemTheme();
 
 		EventQueue.invokeLater( new Runnable()
@@ -2362,8 +2368,10 @@ public final class MainFrame
 					}
 					setDashboardPhase( Phase.SYNCING, "Confirming the automatic private GitHub backup" );
 					syncState = GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() ) ? "PUSHING" : "INITIALIZING";
+					// Con autoridad de host: el alineamiento de arriba ya paso y el lock
+					// de GitHub es nuestro, asi que esta maquina manda sobre el mundo
 					GitUtils.PrivateBackupSetupResult setup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(),
-							getServerName() );
+							getServerName(), true );
 					if( !setup.success() )
 					{
 						syncState = "FAILED";
@@ -2431,7 +2439,10 @@ public final class MainFrame
 					setDashboardPhase( Phase.STARTING, "Forge is loading the world; waiting for the Done signal" );
 				} );
 			}
-			catch( Exception startFailure )
+			// Throwable, no Exception: un OutOfMemoryError empujando el mundo mataba este
+			// hilo sin tocar la UI, y el panel se quedaba diciendo SYNCING/PUSHING para
+			// siempre sobre un arranque que ya no existia
+			catch( Throwable startFailure )
 			{
 				app.Log.event( "SERVER_LIFECYCLE", "El arranque del servidor de Minecraft fallo", startFailure );
 				setDashboardFailure( "The Minecraft server could not be started. Check Java and the startup script." );
@@ -3014,7 +3025,9 @@ public final class MainFrame
 				setDashboardPhase( Phase.SAVING, "Creating verified GitHub backup batches before exit" );
 				if( TokenStore.sessionIsOpened() )
 				{
-					backup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName() );
+					// El server de esta sesion acaba de parar: seguimos siendo el host
+					// y nuestro estado final manda sobre el remoto
+					backup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName(), true );
 				}
 				else
 				{
@@ -3379,8 +3392,9 @@ public final class MainFrame
 			String gitBackupMessage = "World saved locally.";
 			if( isGitHubSelected() )
 			{
+				// El server que acaba de parar era el nuestro: backup con autoridad de host
 				GitUtils.PrivateBackupSetupResult backup = TokenStore.sessionIsOpened()
-						? GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName() )
+						? GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName(), true )
 						: new GitUtils.PrivateBackupSetupResult( false, false, false,
 								"The GitHub session is invalid. Sign in again and retry the backup." );
 				gitBackupSucceeded = backup.success();

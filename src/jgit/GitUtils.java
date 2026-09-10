@@ -202,8 +202,18 @@ public final class GitUtils
 	 * Crea (o recupera) el repositorio privado de un servidor, hace el primer push
 	 * verificado y marca los ficheros que son de esta máquina. Es síncrono por
 	 * diseño: no debe llamarse desde el hilo de eventos de Swing.
+	 *
+	 * <p>Sin {@code hostAuthority} el backup se comporta como cualquier copia:
+	 * antes de commitear nada se alinea con GitHub, porque respaldar una copia
+	 * rancia es lo que convierte un desfase inocuo en una divergencia. Solo el
+	 * flujo de hosting (lock en mano) debe pasar {@code true}.</p>
 	 */
 	public static PrivateBackupSetupResult configurePrivateBackup( Path repoDirectory, String repoName )
+	{
+		return configurePrivateBackup( repoDirectory, repoName, false );
+	}
+
+	public static PrivateBackupSetupResult configurePrivateBackup( Path repoDirectory, String repoName, boolean hostAuthority )
 	{
 		PrivateBackupSetupResult result;
 		do
@@ -242,6 +252,20 @@ public final class GitUtils
 					result = PrivateBackupSetupResult.alreadyLinkedFailure( "The repository identity could not be configured." );
 					break;
 				}
+				// Sin autoridad de host, alinear ANTES de respaldar: el backup de una
+				// copia rancia convierte un desfase inocuo en divergencia y el rescate
+				// del push jamas debe decidir contra el mundo confirmado (asi se piso
+				// la sesion de otros peers el 29-ago-2026). Alinear trae el mundo de
+				// GitHub y guarda los cambios locales en una rama snapshot
+				if( !hostAuthority )
+				{
+					AlignmentResult alignment = alignWithRemote( repoDirectory );
+					if( !alignment.ready() )
+					{
+						result = PrivateBackupSetupResult.alreadyLinkedFailure( alignment.message() );
+						break;
+					}
+				}
 				// ANTES del push, no despues. Estando al final, un backup que fallaba
 				// se llevaba por delante la proteccion: la maquina cuyo respaldo no
 				// pasa es justo la que necesita que su server.properties y su RAM
@@ -252,7 +276,7 @@ public final class GitUtils
 							"Local-only files could not be protected before the backup." );
 					break;
 				}
-				BackupPushResult backup = commitAndPush( repoDirectory, false );
+				BackupPushResult backup = commitAndPush( repoDirectory, false, hostAuthority );
 				if( !backup.success() )
 				{
 					result = PrivateBackupSetupResult.alreadyLinkedFailure( backup.message() );
@@ -1343,8 +1367,10 @@ public final class GitUtils
 
 	public static boolean autoCommitAndPush( boolean isServerStopping )
 	{
+		// Solo se llama con el server de esta maquina corriendo o recien parado:
+		// es EL host activo y su estado manda sobre el remoto
 		return MainFrame.serverOpenedDirectory != null
-				&& commitAndPush( MainFrame.serverOpenedDirectory.toPath(), isServerStopping ).success();
+				&& commitAndPush( MainFrame.serverOpenedDirectory.toPath(), isServerStopping, true ).success();
 	}
 
 	/**
@@ -1360,11 +1386,18 @@ public final class GitUtils
 	 */
 	public static synchronized BackupPushResult commitAndPush( Path repoDirectory, boolean isServerStopping )
 	{
+		// Por defecto SIN autoridad de host: ante la duda, un backup jamas debe
+		// poder decidir contra el mundo confirmado en GitHub
+		return commitAndPush( repoDirectory, isServerStopping, false );
+	}
+
+	public static synchronized BackupPushResult commitAndPush( Path repoDirectory, boolean isServerStopping, boolean hostAuthority )
+	{
 		// La barra de progreso se apaga pase lo que pase: salidas tempranas,
 		// fallos de red o exito. El cuerpo real tiene varios returns
 		try
 		{
-			return commitAndPushInternal( repoDirectory, isServerStopping );
+			return commitAndPushInternal( repoDirectory, isServerStopping, hostAuthority );
 		}
 		finally
 		{
@@ -1372,7 +1405,7 @@ public final class GitUtils
 		}
 	}
 
-	private static BackupPushResult commitAndPushInternal( Path repoDirectory, boolean isServerStopping )
+	private static BackupPushResult commitAndPushInternal( Path repoDirectory, boolean isServerStopping, boolean hostAuthority )
 	{
 		if( repoDirectory == null || !Files.isDirectory( repoDirectory ) )
 		{
@@ -1399,12 +1432,25 @@ public final class GitUtils
 		// commit es lo que hace irreversible el problema. Un commit local que
 		// GitHub no puede aceptar deja al peer fuera para siempre, porque un mundo
 		// binario no se puede rebasar. Sin commit, basta con rescatar y seguir
-		if( syncState( repoDirectory ) == SyncState.DIVERGED )
+		SyncState gateState = syncState( repoDirectory );
+		if( gateState == SyncState.DIVERGED )
 		{
 			app.Log.event( "GIT_BACKUP", "Respaldo detenido: la copia de " + repoDirectory + " diverge de GitHub" );
 			return new BackupPushResult( false, 0,
 					"This copy of the world and the one on GitHub have grown apart, so nothing was committed."
 							+ " Your world is safe on this machine: it will be saved aside and the confirmed world downloaded." );
+		}
+		// Ir por DETRAS sin ser el host activo es la antesala del mismo problema:
+		// commitear aqui crea la divergencia y el rescate del push resolveria los
+		// conflictos contra el mundo confirmado. Solo el host activo tiene esa
+		// autoridad; cualquier otra copia debe alinearse antes de respaldar
+		if( gateState == SyncState.BEHIND && !hostAuthority )
+		{
+			app.Log.event( "GIT_BACKUP",
+					"Respaldo detenido: " + repoDirectory + " va por detras de GitHub y esta maquina no es el host activo" );
+			return new BackupPushResult( false, 0,
+					"GitHub has a newer confirmed world than this copy, so nothing was committed."
+							+ " Align this world with GitHub first: the confirmed world is downloaded and local changes are saved aside, never deleted." );
 		}
 
 		try (Git git = Git.open( repoDirectory.toFile() ))
@@ -1422,7 +1468,7 @@ public final class GitUtils
 			// reintentar sin perder datos.
 			if( status.isClean() && git.getRepository().resolve( "HEAD" ) != null )
 			{
-				PushCheckResult pending = pushAndCheckDetailed( git, credentials );
+				PushCheckResult pending = pushAndCheckDetailed( git, credentials, hostAuthority );
 				if( !pending.success() )
 					return new BackupPushResult( false, 0, pending.message() );
 			}
@@ -1497,7 +1543,7 @@ public final class GitUtils
 
 				// Verificar lote a lote: sin esto, un fallo de red al final dejaria
 				// commits locales que el usuario cree subidos
-				PushCheckResult pushed = pushAndCheckDetailed( git, credentials );
+				PushCheckResult pushed = pushAndCheckDetailed( git, credentials, hostAuthority );
 				if( !pushed.success() )
 				{
 					return new BackupPushResult( false, committedBatches,
@@ -1522,11 +1568,6 @@ public final class GitUtils
 		}
 	}
 
-	private static boolean pushAndCheck( Git git, UsernamePasswordCredentialsProvider credentials ) throws GitAPIException
-	{
-		return pushAndCheckDetailed( git, credentials ).success();
-	}
-
 	private record PushCheckResult( boolean success, String message, boolean nonFastForward )
 	{
 	}
@@ -1540,9 +1581,12 @@ public final class GitUtils
 	 * remoto y reintenta hasta {@link #PUSH_RECOVERY_ATTEMPTS} veces: con un solo
 	 * reintento, dos pushes ajenos seguidos bastaban para tumbar el backup.
 	 * Durante el rebase ganan los ficheros del host activo: la máquina que corre
-	 * el mundo manda sobre su estado actual.
+	 * el mundo manda sobre su estado actual. Por eso el rescate exige
+	 * {@code hostAuthority}: aplicado a una copia rancia, ese mismo rebase es el
+	 * que pisó en GitHub la sesión de otros peers el 29-ago-2026.
 	 */
-	private static PushCheckResult pushAndCheckDetailed( Git git, UsernamePasswordCredentialsProvider credentials ) throws GitAPIException
+	private static PushCheckResult pushAndCheckDetailed( Git git, UsernamePasswordCredentialsProvider credentials,
+			boolean hostAuthority ) throws GitAPIException
 	{
 		PushCheckResult result;
 		do
@@ -1555,6 +1599,16 @@ public final class GitUtils
 				// fallo se devuelve tal cual para no enmascarar el motivo real
 				if( result.success() || !result.nonFastForward() )
 					break;
+
+				// Sin autoridad de host no hay rescate: el rebase resolveria los
+				// conflictos a favor de esta copia y en contra del mundo confirmado.
+				// Se devuelve el rechazo y el llamador debe alinear con GitHub
+				if( !hostAuthority )
+				{
+					result = new PushCheckResult( false, result.message()
+							+ " Another copy updated GitHub first; align this world with GitHub before backing it up.", true );
+					break;
+				}
 
 				try
 				{
