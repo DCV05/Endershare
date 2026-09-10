@@ -122,8 +122,13 @@ public final class MinecraftDashboard extends JPanel
 		}
 	}
 
+	/**
+	 * @param remoteOnly mundo de GitHub sin copia en esta maquina (se puede descargar)
+	 * @param invitationId invitacion pendiente a ese repo, o null; con ella la
+	 *            tarjeta solo ofrece ACCEPT
+	 */
 	public record ServerEntry( String name, String path, String detail, boolean selected,
-			String worldStatus, String connectAddress, boolean remoteOnly )
+			String worldStatus, String connectAddress, boolean remoteOnly, Long invitationId )
 	{
 		public ServerEntry {
 			name = valueOr( name, "Unnamed server" );
@@ -131,10 +136,21 @@ public final class MinecraftDashboard extends JPanel
 			detail = valueOr( detail, "Forge server" );
 		}
 
+		public ServerEntry( String name, String path, String detail, boolean selected,
+				String worldStatus, String connectAddress, boolean remoteOnly )
+		{
+			this( name, path, detail, selected, worldStatus, connectAddress, remoteOnly, null );
+		}
+
 		/** Entrada local clasica, sin estado de mundo conocido. */
 		public ServerEntry( String name, String path, String detail, boolean selected )
 		{
-			this( name, path, detail, selected, null, null, false );
+			this( name, path, detail, selected, null, null, false, null );
+		}
+
+		public boolean invited()
+		{
+			return invitationId != null;
 		}
 	}
 
@@ -237,6 +253,14 @@ public final class MinecraftDashboard extends JPanel
 		{
 		}
 		default void wantToPlay( ServerEntry entry )
+		{
+		}
+		/** Acepta la invitacion de GitHub de la tarjeta y la deja como mundo disponible. */
+		default void acceptInvitation( ServerEntry entry )
+		{
+		}
+		/** Clona a esta maquina un mundo de GitHub que aun no esta descargado. */
+		default void downloadWorld( ServerEntry entry )
 		{
 		}
 		default void cloneInvitedServer()
@@ -2027,6 +2051,17 @@ public final class MinecraftDashboard extends JPanel
 		JPanel rowActions = new JPanel();
 		rowActions.setOpaque( false );
 		rowActions.setLayout( new BoxLayout( rowActions, BoxLayout.Y_AXIS ) );
+		if( entry.invited() )
+		{
+			// Una invitacion solo tiene un camino: aceptarla. Despues la tarjeta se
+			// convierte en un mundo disponible con sus botones normales
+			JButton accept = actionButton( "ACCEPT", DashboardTheme.ButtonKind.PRIMARY,
+					() -> actions.acceptInvitation( entry ) );
+			accept.setToolTipText( "Accept the GitHub invitation to this world" );
+			rowActions.add( accept );
+			row.add( rowActions, BorderLayout.EAST );
+			return row;
+		}
 		if( !entry.remoteOnly() )
 		{
 			JButton open = actionButton( entry.selected() ? "CURRENT" : "OPEN",
@@ -2034,6 +2069,15 @@ public final class MinecraftDashboard extends JPanel
 					() -> actions.selectServer( entry.path() ) );
 			open.setEnabled( !entry.selected() );
 			rowActions.add( open );
+		}
+		else
+		{
+			// Mundo de GitHub sin copia aqui: descargarlo es lo que lo convierte en
+			// un server local con el que se puede hostear
+			JButton download = actionButton( "DOWNLOAD", DashboardTheme.ButtonKind.SECONDARY,
+					() -> actions.downloadWorld( entry ) );
+			download.setToolTipText( "Clone this world to this computer so you can host it" );
+			rowActions.add( download );
 		}
 		boolean hasAddress = entry.connectAddress() != null && !entry.connectAddress().isBlank();
 		if( entry.worldStatus() != null )

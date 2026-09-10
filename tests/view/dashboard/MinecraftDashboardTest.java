@@ -478,6 +478,57 @@ class MinecraftDashboardTest
 		assertTrue( report.contains( "Backup confirmed on GitHub" ) );
 	}
 
+	@Test
+	void invitationsOfferOnlyAcceptAndRemoteWorldsOfferDownload() throws Exception
+	{
+		List<String> accepted = new ArrayList<>();
+		List<String> downloaded = new ArrayList<>();
+		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
+		MinecraftDashboard.ServerEntry invitation = new MinecraftDashboard.ServerEntry( "CreateAll", "Vikkavv/CreateAll",
+				"INVITED BY VIKKAVV", false, "INVITATION PENDING", null, true, 332409525L );
+		MinecraftDashboard.ServerEntry remote = new MinecraftDashboard.ServerEntry( "farmland_mc", "DCV05/farmland_mc",
+				"YOUR WORLD ON GITHUB", false, "FREE TO HOST", null, true );
+		SwingUtilities.invokeAndWait( () ->
+		{
+			MinecraftDashboard dashboard = new MinecraftDashboard( new MinecraftDashboard.Actions()
+			{
+				@Override
+				public void acceptInvitation( MinecraftDashboard.ServerEntry entry )
+				{
+					accepted.add( entry.path() );
+				}
+				@Override
+				public void downloadWorld( MinecraftDashboard.ServerEntry entry )
+				{
+					downloaded.add( entry.path() );
+				}
+			} );
+			dashboard.setState( stateWithServers( MinecraftDashboard.Phase.OFFLINE, List.of( invitation, remote ) ) );
+			reference.set( dashboard );
+		} );
+
+		Component[] rows = serversListChildren( reference.get() );
+		String text = renderedText( rows );
+		assertTrue( text.contains( "INVITED BY VIKKAVV" ), text );
+		assertTrue( text.contains( "ACCEPT" ), text );
+		assertTrue( text.contains( "DOWNLOAD" ), text );
+		// Una invitacion no ofrece entrar ni pedir jugar: primero hay que aceptarla
+		assertFalse( text.contains( "JOIN" ) && text.indexOf( "JOIN" ) < text.indexOf( "DOWNLOAD" ), text );
+
+		List<JButton> buttons = new ArrayList<>();
+		for( Component row : rows )
+			collectButtons( row, buttons );
+		JButton accept = buttons.stream().filter( button -> "ACCEPT".equals( button.getText() ) ).findFirst().orElseThrow();
+		JButton download = buttons.stream().filter( button -> "DOWNLOAD".equals( button.getText() ) ).findFirst().orElseThrow();
+		SwingUtilities.invokeAndWait( () ->
+		{
+			accept.doClick();
+			download.doClick();
+		} );
+		assertEquals( List.of( "Vikkavv/CreateAll" ), accepted );
+		assertEquals( List.of( "DCV05/farmland_mc" ), downloaded );
+	}
+
 	/** Aplana el texto visible (labels y botones) de un arbol de componentes. */
 	private static String renderedText( Component[] roots )
 	{

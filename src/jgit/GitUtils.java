@@ -2446,7 +2446,7 @@ public final class GitUtils
 	}
 
 	/** URLEncoder codifica el espacio como '+', que en una ruta no vale. */
-	static String encodePathSegment( String value )
+	public static String encodePathSegment( String value )
 	{
 		return URLEncoder.encode( value, StandardCharsets.UTF_8 ).replace( "+", "%20" );
 	}

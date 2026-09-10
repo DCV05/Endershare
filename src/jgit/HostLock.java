@@ -486,7 +486,7 @@ public final class HostLock
 	}
 
 	/** Owner y nombre se codifican por separado: la barra que los une no debe escaparse. */
-	static String encodedRepo( String repoFullName )
+	public static String encodedRepo( String repoFullName )
 	{
 		int slash = repoFullName.indexOf( '/' );
 		String owner = repoFullName.substring( 0, slash );

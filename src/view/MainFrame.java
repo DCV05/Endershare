@@ -190,6 +190,7 @@ public final class MainFrame
 	// ---- Escaner de mundos suscritos ---------------------------------------
 
 	private app.WorldStatusScanner worldStatusScanner;
+	private jgit.WorldDiscovery worldDiscovery;
 	private link.LinkSeeker linkSeeker;
 
 	/**
@@ -215,6 +216,12 @@ public final class MainFrame
 		} ) );
 		worldStatusScanner.setWantToPlayListener( this::onWantToPlay );
 		worldStatusScanner.start();
+		// Los mundos a los que se tiene acceso en GitHub (propios, compartidos e
+		// invitaciones) aparecen solos en el tablero; el escaner los recoge en su
+		// siguiente tick porque watchedWorldRepos() los incluye
+		worldDiscovery = new jgit.WorldDiscovery( TokenStore::sessionIsOpened,
+				() -> SwingUtilities.invokeLater( this::refreshDashboardState ) );
+		worldDiscovery.start();
 		startLinkSeeker();
 	}
 
@@ -330,10 +337,12 @@ public final class MainFrame
 		}
 	}
 
-	/** Todos los repos que el tablero multi-server vigila: suscritos + servers locales recientes. */
+	/** Todos los repos que el tablero multi-server vigila: suscritos + descubiertos + servers locales recientes. */
 	private java.util.List<String> watchedWorldRepos()
 	{
 		java.util.LinkedHashSet<String> repos = new java.util.LinkedHashSet<>( app.WorldSubscriptions.all( quietNickname() ) );
+		for( jgit.WorldDiscovery.World world : discoveredWorlds() )
+			repos.add( world.repoFullName() );
 		for( MinecraftDashboard.ServerEntry entry : readRecentServers() )
 		{
 			String repo = repoFullNameForPath( entry.path() );
@@ -341,6 +350,16 @@ public final class MainFrame
 				repos.add( repo );
 		}
 		return new java.util.ArrayList<>( repos );
+	}
+
+	private java.util.List<jgit.WorldDiscovery.World> discoveredWorlds()
+	{
+		return worldDiscovery == null ? java.util.List.of() : worldDiscovery.snapshot().worlds();
+	}
+
+	private java.util.List<jgit.WorldDiscovery.Invitation> pendingInvitations()
+	{
+		return worldDiscovery == null ? java.util.List.of() : worldDiscovery.snapshot().invitations();
 	}
 
 	/** Nickname de la sesion abierta o null, sin dialogos: apto para hilos de fondo. */
@@ -918,6 +937,41 @@ public final class MainFrame
 					if( repo != null && HostLock.wantToPlay( repo ) )
 						appendDashboardActivity( "Ping sent: you want to play " + entry.name() );
 				}, "endershare-want-to-play" ).start();
+			}
+			@Override
+			public void acceptInvitation( MinecraftDashboard.ServerEntry entry )
+			{
+				if( entry.invitationId() == null )
+					return;
+				new Thread( () ->
+				{
+					boolean accepted = GitUtils.acceptInvitationById( entry.invitationId().intValue() );
+					SwingUtilities.invokeLater( () ->
+					{
+						if( accepted )
+						{
+							GitUtils.saveRepoJoined( entry.path() );
+							app.WorldSubscriptions.subscribe( quietNickname(), entry.path() );
+							appendDashboardActivity( "Invitation accepted: " + entry.name() + " is now one of your worlds" );
+							if( worldDiscovery != null )
+								worldDiscovery.refreshNow();
+							if( worldStatusScanner != null )
+								worldStatusScanner.refreshNow();
+							refreshDashboardState();
+						}
+						else
+						{
+							showError( "Invitation not accepted",
+									"GitHub did not accept the invitation to " + entry.path() + ". It may have expired: ask "
+											+ entry.detail().replace( "INVITED BY ", "" ) + " to invite you again." );
+						}
+					} );
+				}, "endershare-accept-invitation" ).start();
+			}
+			@Override
+			public void downloadWorld( MinecraftDashboard.ServerEntry entry )
+			{
+				downloadRemoteWorld( entry );
 			}
 			@Override
 			public void cloneInvitedServer()
@@ -1531,19 +1585,42 @@ public final class MainFrame
 			}
 			decorated.add( enriched );
 		}
-		// Mundos suscritos sin copia local: se ven (y se puede copiar su IP si
-		// estan vivos) aunque nunca se hayan clonado en esta maquina
+		// Mundos suscritos o descubiertos en GitHub sin copia local: se ven (y se
+		// puede copiar su IP si estan vivos) aunque nunca se hayan clonado aqui
+		java.util.LinkedHashMap<String, String> remoteWorlds = new java.util.LinkedHashMap<>();
 		for( String repo : app.WorldSubscriptions.all( quietNickname() ) )
+			remoteWorlds.put( repo, "REMOTE WORLD" );
+		for( jgit.WorldDiscovery.World world : discoveredWorlds() )
 		{
+			String kind = world.access() == jgit.WorldDiscovery.Access.OWNER ? "YOUR WORLD ON GITHUB" : "SHARED WITH YOU";
+			remoteWorlds.put( world.repoFullName(), world.endershare() ? kind : kind + " · NOT HOSTED YET" );
+		}
+		for( java.util.Map.Entry<String, String> remote : remoteWorlds.entrySet() )
+		{
+			String repo = remote.getKey();
 			if( coveredRepos.contains( repo ) )
 				continue;
+			coveredRepos.add( repo );
 			var status = worldStatusScanner.statusOf( repo ).orElse( null );
-			String name = repo.contains( "/" ) ? repo.substring( repo.indexOf( '/' ) + 1 ) : repo;
-			decorated.add( new MinecraftDashboard.ServerEntry( name, repo, "REMOTE WORLD", false,
+			decorated.add( new MinecraftDashboard.ServerEntry( worldNameOf( repo ), repo, remote.getValue(), false,
 					status == null ? "CHECKING…" : worldStatusLine( status ),
 					status == null ? null : connectAddressOf( status ), true ) );
 		}
+		// Invitaciones pendientes: tarjeta con ACCEPT; al aceptar pasa a ser un mundo mas
+		for( jgit.WorldDiscovery.Invitation invitation : pendingInvitations() )
+		{
+			if( coveredRepos.contains( invitation.repoFullName() ) )
+				continue;
+			decorated.add( new MinecraftDashboard.ServerEntry( worldNameOf( invitation.repoFullName() ),
+					invitation.repoFullName(), "INVITED BY " + invitation.inviter().toUpperCase( java.util.Locale.ROOT ), false,
+					"INVITATION PENDING", null, true, invitation.id() ) );
+		}
 		return decorated;
+	}
+
+	private static String worldNameOf( String repoFullName )
+	{
+		return repoFullName.contains( "/" ) ? repoFullName.substring( repoFullName.indexOf( '/' ) + 1 ) : repoFullName;
 	}
 
 	private static String worldStatusLine( app.WorldStatusScanner.WorldStatus status )
@@ -1994,7 +2071,57 @@ public final class MainFrame
 		lastHostLockCheckMillis = 0;
 		if( worldStatusScanner != null )
 			worldStatusScanner.refreshNow();
+		if( worldDiscovery != null )
+			worldDiscovery.refreshNow();
 		new Thread( this::checkServerStatus, "endershare-network-scan" ).start();
+	}
+
+	/**
+	 * Clona un mundo de GitHub que aun no esta en esta maquina. Se pide la
+	 * carpeta madre y el mundo se clona dentro, en una carpeta con su nombre;
+	 * al terminar entra en la lista de servers recientes como uno mas.
+	 */
+	private void downloadRemoteWorld( MinecraftDashboard.ServerEntry entry )
+	{
+		if( !TokenStore.sessionIsOpened() )
+		{
+			showError( "GitHub account required", "Sign into GitHub before downloading a world." );
+			return;
+		}
+		String repoFullName = entry.path();
+		JFileChooser chooser = new JFileChooser();
+		chooser.setDialogTitle( "Choose where to keep the world \"" + entry.name() + "\"" );
+		chooser.setFileSelectionMode( JFileChooser.DIRECTORIES_ONLY );
+		if( chooser.showOpenDialog( frame ) != JFileChooser.APPROVE_OPTION )
+			return;
+		File target = new File( chooser.getSelectedFile(), entry.name() );
+		String[] inside = target.isDirectory() ? target.list() : null;
+		if( inside != null && inside.length > 0 )
+		{
+			showError( "Folder not empty", "There is already something in " + target + ". Choose another folder." );
+			return;
+		}
+		appendDashboardActivity( "Downloading " + repoFullName + " into " + target );
+		frame.setCursor( Cursor.getPredefinedCursor( Cursor.WAIT_CURSOR ) );
+		new Thread( () ->
+		{
+			boolean cloned = GitUtils.cloneRepoInPath( target.toPath(), repoFullName );
+			SwingUtilities.invokeLater( () ->
+			{
+				frame.setCursor( Cursor.getDefaultCursor() );
+				if( cloned )
+				{
+					rememberRecentServer( target );
+					recentServersCache = null;
+					appendDashboardActivity( "World downloaded: " + entry.name() + " is ready to open" );
+					refreshDashboardState();
+				}
+				else
+				{
+					showError( "Download failed", "The world could not be cloned from GitHub. Check the log and try again." );
+				}
+			} );
+		}, "endershare-download-world" ).start();
 	}
 
 	/**
