@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -15,8 +16,9 @@ import java.util.function.Supplier;
 import jgit.HostLock;
 
 /**
- * Escaner periodico de los mundos suscritos: consulta el candado de GitHub de
- * cada repositorio y mantiene una foto del estado (libre / hosteado por quien).
+ * Escaner periodico de los mundos suscritos: lee el fichero de hosting de cada
+ * repositorio y mantiene una foto del estado (libre / hosteado por quien / si
+ * el host contesta / quien quiere jugar).
  *
  * <p>Decisiones de diseño: un solo hilo daemon y UN repositorio refrescado por
  * tick, de modo que las llamadas a la API salen escalonadas y nunca en rafaga.
@@ -34,7 +36,7 @@ public final class WorldStatusScanner
 
 	/** Foto inmutable del estado de un mundo en el momento de consultarlo. */
 	public record WorldStatus( String repoFullName, boolean hosted, boolean mine, boolean stale,
-			String hostNickname, Instant checkedAt, HostLock.HostDetails details )
+			String hostNickname, Instant checkedAt, HostLock.HostDetails details, List<HostLock.WantToPlay> wantsToPlay )
 	{
 	}
 
@@ -49,31 +51,7 @@ public final class WorldStatusScanner
 	private final Map<String, WorldStatus> statuses = new ConcurrentHashMap<>();
 	private ScheduledExecutorService scheduler;
 	private volatile Consumer<Transition> transitionListener;
-	private volatile String activeRepo;
-	private volatile Function<String, List<jgit.WorldEvents.WorldEvent>> eventsReader;
-	private volatile java.util.function.BiConsumer<String, jgit.WorldEvents.WorldEvent> eventListener;
-
-	/**
-	 * Repo del server en el que se esta trabajando: sus eventos se consultan en
-	 * CADA tick (el ETag hace que los 304 no gasten cuota); el resto de mundos
-	 * solo cuando les toca su refresco normal.
-	 */
-	public void setActiveRepo( String repoFullName )
-	{
-		activeRepo = repoFullName;
-	}
-
-	/** Lector de eventos; en produccion {@code WorldEvents::fetchNew}, en tests un stub. */
-	public void setEventsReader( Function<String, List<jgit.WorldEvents.WorldEvent>> eventsReader )
-	{
-		this.eventsReader = eventsReader;
-	}
-
-	/** Avisado (repo, evento) por cada evento NUEVO, desde el hilo del escaner. */
-	public void setEventListener( java.util.function.BiConsumer<String, jgit.WorldEvents.WorldEvent> eventListener )
-	{
-		this.eventListener = eventListener;
-	}
+	private volatile BiConsumer<String, HostLock.WantToPlay> wantToPlayListener;
 
 	/**
 	 * Avisado SOLO cuando un mundo cambia de verdad (libre<->hosteado o cambia el
@@ -86,9 +64,18 @@ public final class WorldStatusScanner
 	}
 
 	/**
+	 * Avisado (repo, peer) por cada "quiero jugar" NUEVO respecto a la foto
+	 * anterior; en el primer avistamiento no avisa. Corre en el hilo del escaner.
+	 */
+	public void setWantToPlayListener( BiConsumer<String, HostLock.WantToPlay> wantToPlayListener )
+	{
+		this.wantToPlayListener = wantToPlayListener;
+	}
+
+	/**
 	 * @param subscriptions lista viva de repos a vigilar (se relee en cada tick)
-	 * @param statusReader lector del candado; en produccion {@code HostLock::readStatus},
-	 *        en tests un stub sin red
+	 * @param statusReader lector del fichero de hosting; en produccion
+	 *        {@code HostLock::readStatus}, en tests un stub sin red
 	 * @param listener avisado tras cada refresco, desde el hilo del escaner: la
 	 *        interfaz debe envolver en invokeLater lo que toque Swing
 	 */
@@ -136,7 +123,8 @@ public final class WorldStatusScanner
 		WorldStatus known = statuses.get( repoFullName );
 		if( known != null )
 			statuses.put( repoFullName, new WorldStatus( known.repoFullName(), known.hosted(), known.mine(),
-					known.stale(), known.hostNickname(), known.checkedAt().minusSeconds( seconds ), known.details() ) );
+					known.stale(), known.hostNickname(), known.checkedAt().minusSeconds( seconds ), known.details(),
+					known.wantsToPlay() ) );
 	}
 
 	public Optional<WorldStatus> statusOf( String repoFullName )
@@ -160,11 +148,6 @@ public final class WorldStatusScanner
 	{
 		try
 		{
-			// El mundo activo se escucha en cada tick: es el canal "casi en vivo"
-			String live = activeRepo;
-			if( live != null )
-				pollEvents( live );
-
 			String candidate = null;
 			Instant oldest = null;
 			for( String repo : subscriptions.get() )
@@ -190,7 +173,7 @@ public final class WorldStatusScanner
 			WorldStatus previous = statuses.get( candidate );
 			WorldStatus refreshed = new WorldStatus( candidate,
 					lock.locked() && !lock.stale(), lock.mine(), lock.stale(), lock.hostNickname(), Instant.now(),
-					lock.details() );
+					lock.details(), lock.wantsToPlay() == null ? List.of() : lock.wantsToPlay() );
 			statuses.put( candidate, refreshed );
 			if( listener != null )
 				listener.accept( refreshed );
@@ -199,10 +182,7 @@ public final class WorldStatusScanner
 					|| (refreshed.hosted() && !java.util.Objects.equals( previous.hostNickname(), refreshed.hostNickname() )));
 			if( transitions != null && changed )
 				transitions.accept( new Transition( previous, refreshed ) );
-
-			// El refresco normal tambien recoge eventos del mundo que toco
-			if( !candidate.equals( activeRepo ) )
-				pollEvents( candidate );
+			announceNewWants( candidate, previous, refreshed );
 		}
 		catch( Exception scanFailure )
 		{
@@ -212,15 +192,16 @@ public final class WorldStatusScanner
 		}
 	}
 
-	private void pollEvents( String repoFullName )
+	/** Un "quiero jugar" es nuevo si su (nick, hora) no estaba en la foto anterior. */
+	private void announceNewWants( String repoFullName, WorldStatus previous, WorldStatus refreshed )
 	{
-		Function<String, List<jgit.WorldEvents.WorldEvent>> reader = eventsReader;
-		java.util.function.BiConsumer<String, jgit.WorldEvents.WorldEvent> consumer = eventListener;
-		if( reader == null || consumer == null )
+		BiConsumer<String, HostLock.WantToPlay> consumer = wantToPlayListener;
+		if( consumer == null || previous == null )
 			return;
-		for( jgit.WorldEvents.WorldEvent event : reader.apply( repoFullName ) )
+		for( HostLock.WantToPlay want : refreshed.wantsToPlay() )
 		{
-			consumer.accept( repoFullName, event );
+			if( !previous.wantsToPlay().contains( want ) )
+				consumer.accept( repoFullName, want );
 		}
 	}
 }

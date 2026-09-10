@@ -75,7 +75,7 @@ public final class MinecraftDashboard extends JPanel
 	{
 		// SERVERS va primero: el tablero multi-server es la pagina principal y
 		// OVERVIEW es el detalle del server que se tiene abierto
-		SERVERS("Servers"), OVERVIEW("Overview"), MAP("Map"), BACKUPS("Backups"), NETWORK("Network"), CONSOLE("Console"), SETTINGS("Settings");
+		SERVERS("Servers"), OVERVIEW("Overview"), BACKUPS("Backups"), NETWORK("Network"), CONSOLE("Console"), SETTINGS("Settings");
 
 		private final String title;
 
@@ -293,18 +293,6 @@ public final class MinecraftDashboard extends JPanel
 		default void sendCommand( String command )
 		{
 		}
-		default void openWorldMap()
-		{
-		}
-		default void buildWorldMap( boolean fullDetail )
-		{
-		}
-		default void stopWorldMap()
-		{
-		}
-		default void setWorldMapEnabled( boolean enabled )
-		{
-		}
 	}
 
 	// ---- FASE 2 — Estado interno y componentes ------------------------------
@@ -326,7 +314,7 @@ public final class MinecraftDashboard extends JPanel
 	private JPanel onboardingPage;
 
 	/** Paginas dedicadas al server en el que se ha entrado, en orden de sidebar. */
-	private static final List<Page> SERVER_PAGES = List.of( Page.OVERVIEW, Page.MAP, Page.BACKUPS, Page.NETWORK, Page.CONSOLE, Page.SETTINGS );
+	private static final List<Page> SERVER_PAGES = List.of( Page.OVERVIEW, Page.BACKUPS, Page.NETWORK, Page.CONSOLE, Page.SETTINGS );
 	private final JLabel serverNavHeader = DashboardTheme.eyebrow( "NO SERVER" );
 	private final Map<String, MetricCard> metrics = new java.util.HashMap<>();
 	private final Map<Phase, JLabel> lifecycleSteps = new EnumMap<>( Phase.class );
@@ -369,19 +357,6 @@ public final class MinecraftDashboard extends JPanel
 	private final JLabel publicUrlValue = DashboardTheme.label( "—", TEXT_MUTED, 11, Font.PLAIN );
 	private final JButton copyPublicUrlButton = new JButton( "COPY URL" );
 	private volatile String publicUrlAddress = null;
-	private final JButton viewMapButton = new JButton( "VIEW MAP" );
-	private final JLabel worldMapStatus = DashboardTheme.label( "Build a 3D map of this world to explore it in your browser.", TEXT_MUTED,
-			11, Font.PLAIN );
-
-	/** Pagina MAP: mapa 3D construido por la aplicacion desde la copia local del mundo. */
-	private final JLabel mapStateValue = DashboardTheme.label( "NOT BUILT YET", TEXT, 15, Font.BOLD );
-	private final JLabel mapDetail = DashboardTheme.label( "The map is built from your own copy of the world.", TEXT_MUTED, 11,
-			Font.PLAIN );
-	private final JButton buildMapButton = new JButton( "BUILD MAP" );
-	private final JButton openMapButton = new JButton( "OPEN MAP" );
-	private final JButton stopMapButton = new JButton( "STOP" );
-	private final JCheckBox fullDetailCheck = new JCheckBox( "Full detail (block by block)", true );
-	private final JCheckBox mapEnabledCheck = new JCheckBox( "Enable the 3D map for this server", false );
 
 	private final JTextArea consoleArea = new JTextArea();
 	private final JTextArea consolePreview = new JTextArea();
@@ -745,7 +720,6 @@ public final class MinecraftDashboard extends JPanel
 		pages.setBackground( APP_BACKGROUND );
 		pages.add( wrapPage( buildOverviewPage() ), Page.OVERVIEW.name() );
 		pages.add( wrapPage( buildServersPage() ), Page.SERVERS.name() );
-		pages.add( wrapPage( buildMapPage() ), Page.MAP.name() );
 		pages.add( wrapPage( buildBackupsPage() ), Page.BACKUPS.name() );
 		pages.add( wrapPage( buildNetworkPage() ), Page.NETWORK.name() );
 		pages.add( buildConsolePage(), Page.CONSOLE.name() );
@@ -826,35 +800,8 @@ public final class MinecraftDashboard extends JPanel
 		middle.add( buildActivityPanel() );
 		page.add( middle );
 		page.add( Box.createVerticalStrut( 12 ) );
-		page.add( buildWorldMapPanel() );
-		page.add( Box.createVerticalStrut( 12 ) );
 		page.add( buildConsolePreview() );
 		return page;
-	}
-
-	private JPanel buildWorldMapPanel()
-	{
-		JPanel panel = sectionPanel();
-		panel.setLayout( new BorderLayout( 20, 0 ) );
-		JPanel copy = new JPanel();
-		copy.setOpaque( false );
-		copy.setLayout( new BoxLayout( copy, BoxLayout.Y_AXIS ) );
-		copy.add( DashboardTheme.eyebrow( "WORLD MAP" ) );
-		copy.add( Box.createVerticalStrut( 8 ) );
-		worldMapStatus.setAlignmentX( Component.LEFT_ALIGNMENT );
-		copy.add( worldMapStatus );
-		panel.add( copy, BorderLayout.CENTER );
-
-		JPanel action = new JPanel( new FlowLayout( FlowLayout.RIGHT, 0, 8 ) );
-		action.setOpaque( false );
-		DashboardTheme.styleButton( viewMapButton, DashboardTheme.ButtonKind.SECONDARY );
-		viewMapButton.setEnabled( false );
-		viewMapButton.addActionListener( event -> actions.openWorldMap() );
-		action.add( viewMapButton );
-		panel.add( action, BorderLayout.EAST );
-		panel.setAlignmentX( Component.LEFT_ALIGNMENT );
-		panel.setMaximumSize( new Dimension( Integer.MAX_VALUE, 88 ) );
-		return panel;
 	}
 
 	private JPanel buildOnboardingPage()
@@ -969,197 +916,6 @@ public final class MinecraftDashboard extends JPanel
 		page.add( serversList );
 		page.add( Box.createVerticalGlue() );
 		return page;
-	}
-
-	/**
-	 * Pagina del mapa 3D. El mapa lo construye esta aplicacion desde la copia
-	 * local del mundo, no el servidor: asi el que esta jugando no paga el coste
-	 * de renderizar, y el resultado no viaja por GitHub en cada respaldo.
-	 */
-	private JPanel buildMapPage()
-	{
-		JPanel page = pagePanel();
-		page.add( sectionHeading( "WORLD MAP",
-				"Explore the whole world in 3D from your browser, built on this computer." ) );
-
-		JPanel status = sectionPanel();
-		status.setLayout( new BorderLayout( 16, 0 ) );
-		JPanel copy = new JPanel();
-		copy.setOpaque( false );
-		copy.setLayout( new BoxLayout( copy, BoxLayout.Y_AXIS ) );
-		copy.add( DashboardTheme.eyebrow( "MAP STATE" ) );
-		copy.add( Box.createVerticalStrut( 9 ) );
-		mapStateValue.setAlignmentX( Component.LEFT_ALIGNMENT );
-		copy.add( mapStateValue );
-		copy.add( Box.createVerticalStrut( 5 ) );
-		mapDetail.setAlignmentX( Component.LEFT_ALIGNMENT );
-		copy.add( mapDetail );
-		status.add( copy, BorderLayout.CENTER );
-
-		JPanel actions = new JPanel( new FlowLayout( FlowLayout.RIGHT, 8, 0 ) );
-		actions.setOpaque( false );
-		DashboardTheme.styleButton( buildMapButton, DashboardTheme.ButtonKind.PRIMARY );
-		DashboardTheme.styleButton( openMapButton, DashboardTheme.ButtonKind.SECONDARY );
-		DashboardTheme.styleButton( stopMapButton, DashboardTheme.ButtonKind.DANGER );
-		buildMapButton.addActionListener( event -> this.actions.buildWorldMap( fullDetailCheck.isSelected() ) );
-		openMapButton.addActionListener( event -> this.actions.openWorldMap() );
-		stopMapButton.addActionListener( event -> this.actions.stopWorldMap() );
-		// Arranca como si estuviera apagado, que es el estado por defecto: hasta
-		// que alguien encienda el mapa de este server no hay nada que pulsar
-		openMapButton.setEnabled( false );
-		buildMapButton.setEnabled( false );
-		fullDetailCheck.setEnabled( false );
-		stopMapButton.setVisible( false );
-		actions.add( stopMapButton );
-		actions.add( openMapButton );
-		actions.add( buildMapButton );
-		status.add( actions, BorderLayout.EAST );
-		status.setAlignmentX( Component.LEFT_ALIGNMENT );
-		status.setMaximumSize( new Dimension( Integer.MAX_VALUE, 112 ) );
-		page.add( status );
-		page.add( Box.createVerticalStrut( 12 ) );
-
-		JPanel enable = sectionPanel();
-		enable.setLayout( new BoxLayout( enable, BoxLayout.Y_AXIS ) );
-		enable.add( DashboardTheme.eyebrow( "MAP FOR THIS SERVER" ) );
-		enable.add( Box.createVerticalStrut( 8 ) );
-		mapEnabledCheck.setOpaque( false );
-		mapEnabledCheck.setForeground( TEXT );
-		mapEnabledCheck.setAlignmentX( Component.LEFT_ALIGNMENT );
-		mapEnabledCheck.addActionListener( event -> this.actions.setWorldMapEnabled( mapEnabledCheck.isSelected() ) );
-		enable.add( mapEnabledCheck );
-		enable.add( Box.createVerticalStrut( 6 ) );
-		JLabel enableHint = DashboardTheme.label(
-				"Off by default. While it is off nothing is rendered and no disk is used. "
-						+ "Turn it on only for the worlds you want to explore.",
-				TEXT_MUTED, 11, Font.PLAIN );
-		enableHint.setAlignmentX( Component.LEFT_ALIGNMENT );
-		enable.add( enableHint );
-		enable.setAlignmentX( Component.LEFT_ALIGNMENT );
-		enable.setMaximumSize( new Dimension( Integer.MAX_VALUE, 108 ) );
-		page.add( enable );
-		page.add( Box.createVerticalStrut( 12 ) );
-
-		JPanel quality = sectionPanel();
-		quality.setLayout( new BoxLayout( quality, BoxLayout.Y_AXIS ) );
-		quality.add( DashboardTheme.eyebrow( "QUALITY" ) );
-		quality.add( Box.createVerticalStrut( 8 ) );
-		fullDetailCheck.setOpaque( false );
-		fullDetailCheck.setForeground( TEXT );
-		fullDetailCheck.setAlignmentX( Component.LEFT_ALIGNMENT );
-		quality.add( fullDetailCheck );
-		quality.add( Box.createVerticalStrut( 6 ) );
-		// Las cifras son las medidas sobre un mundo real, para que la eleccion
-		// se haga sabiendo lo que cuesta y no a ciegas
-		JLabel qualityHint = DashboardTheme.label(
-				"Full detail lets you zoom to single blocks and takes around 10 GB for a large world. "
-						+ "Without it the map still shows terrain and buildings in 3D and takes about 100 MB.",
-				TEXT_MUTED, 11, Font.PLAIN );
-		qualityHint.setAlignmentX( Component.LEFT_ALIGNMENT );
-		quality.add( qualityHint );
-		quality.setAlignmentX( Component.LEFT_ALIGNMENT );
-		quality.setMaximumSize( new Dimension( Integer.MAX_VALUE, 118 ) );
-		page.add( quality );
-		page.add( Box.createVerticalStrut( 12 ) );
-
-		JPanel explanation = sectionPanel();
-		explanation.setLayout( new BoxLayout( explanation, BoxLayout.Y_AXIS ) );
-		explanation.add( DashboardTheme.eyebrow( "HOW IT WORKS" ) );
-		explanation.add( Box.createVerticalStrut( 8 ) );
-		for( String line : List.of( "The map is built here, from your own copy of the world.",
-				"Whoever is hosting pays nothing for it, and it never travels through GitHub.",
-				"Once built it keeps watching the world and only redraws what changed." ) )
-		{
-			JLabel item = DashboardTheme.label( "· " + line, TEXT_MUTED, 11, Font.PLAIN );
-			item.setAlignmentX( Component.LEFT_ALIGNMENT );
-			explanation.add( item );
-			explanation.add( Box.createVerticalStrut( 4 ) );
-		}
-		explanation.setAlignmentX( Component.LEFT_ALIGNMENT );
-		explanation.setMaximumSize( new Dimension( Integer.MAX_VALUE, 118 ) );
-		page.add( explanation );
-		return page;
-	}
-
-	/** Calidad elegida en la pagina del mapa. */
-	public boolean wantsFullDetailMap()
-	{
-		return fullDetailCheck.isSelected();
-	}
-
-	/**
-	 * Refresca la pagina del mapa.
-	 *
-	 * @param enabled si el mapa esta activado para este server
-	 * @param built si ya hay un mapa generado en disco
-	 * @param building si se esta generando ahora mismo
-	 * @param address direccion donde se sirve, o null si no se esta sirviendo
-	 */
-	public void showMapState( boolean enabled, boolean built, boolean building, String address )
-	{
-		showMapState( enabled, built, building, false, address );
-	}
-
-	/**
-	 * @param watching pasada terminada y vigilando: el mapa esta al dia y solo
-	 *        redibuja lo que cambia
-	 */
-	public void showMapState( boolean enabled, boolean built, boolean building, boolean watching, String address )
-	{
-		boolean served = address != null && !address.isBlank();
-		mapEnabledCheck.setSelected( enabled );
-		if( !enabled )
-		{
-			mapStateValue.setText( "OFF" );
-			mapStateValue.setForeground( TEXT_MUTED );
-			mapDetail.setText( "The map is off for this server. Nothing is being rendered." );
-			buildMapButton.setEnabled( false );
-			openMapButton.setEnabled( false );
-			stopMapButton.setVisible( false );
-			fullDetailCheck.setEnabled( false );
-			worldMapStatus.setText( "The 3D map is off for this server." );
-			worldMapStatus.setForeground( TEXT_MUTED );
-			viewMapButton.setEnabled( false );
-			return;
-		}
-		if( building )
-		{
-			mapStateValue.setText( "BUILDING" );
-			mapStateValue.setForeground( TEXT );
-			mapDetail.setText( served ? "You can already open it and watch it fill in · " + address
-					: "Reading the world files…" );
-		}
-		else if( watching )
-		{
-			// El estado en el que interesa quedarse: todo dibujado y al dia solo
-			// con lo que cambia. Decir "construyendo" aqui seria mentir
-			mapStateValue.setText( "LIVE" );
-			mapStateValue.setForeground( GREEN );
-			mapDetail.setText( "Up to date, redrawing only what changes"
-					+ (served ? " · " + address : "") );
-		}
-		else if( built )
-		{
-			mapStateValue.setText( "READY" );
-			mapStateValue.setForeground( GREEN );
-			mapDetail.setText( served ? "Served at " + address : "Built and stored on this computer. Open it to start serving." );
-		}
-		else
-		{
-			mapStateValue.setText( "NOT BUILT YET" );
-			mapStateValue.setForeground( TEXT_MUTED );
-			mapDetail.setText( "The map is built from your own copy of the world." );
-		}
-		buildMapButton.setText( built ? "REBUILD MAP" : "BUILD MAP" );
-		buildMapButton.setEnabled( !building );
-		openMapButton.setEnabled( built || served );
-		stopMapButton.setVisible( building || served );
-		fullDetailCheck.setEnabled( !building );
-
-		worldMapStatus.setText( built ? "3D map ready — open it to explore the world."
-				: "Build a 3D map of this world to explore it in your browser." );
-		worldMapStatus.setForeground( built ? GREEN : TEXT_MUTED );
-		viewMapButton.setEnabled( built || served );
 	}
 
 	private JPanel buildBackupsPage()

@@ -17,13 +17,18 @@ class WorldStatusScannerTest
 
 	private static HostLock.Status hostedBy( String nickname )
 	{
-		return new HostLock.Status( true, false, false, nickname, Instant.now(), 900, "sha",
-				new HostLock.HostDetails( "farm.ply.gg:123", 2, 4, "1.19" ) );
+		return new HostLock.Status( true, false, false, true, nickname, Instant.now(), "sha",
+				new HostLock.HostDetails( "farm.ply.gg:123", 2, 4, "1.19" ), List.of() );
 	}
 
 	private static HostLock.Status free()
 	{
-		return new HostLock.Status( false, false, false, null, null, 900, null, HostLock.HostDetails.empty() );
+		return free( List.of() );
+	}
+
+	private static HostLock.Status free( List<HostLock.WantToPlay> wants )
+	{
+		return new HostLock.Status( false, false, false, false, null, null, null, HostLock.HostDetails.empty(), wants );
 	}
 
 	@Test
@@ -72,8 +77,8 @@ class WorldStatusScannerTest
 	void staleLeaseCountsAsNotHosted()
 	{
 		WorldStatusScanner scanner = new WorldStatusScanner( () -> List.of( "a/uno" ),
-				repo -> new HostLock.Status( true, false, true, "Vikkavv", Instant.now(), 900, "sha",
-						HostLock.HostDetails.empty() ),
+				repo -> new HostLock.Status( true, false, true, false, "Vikkavv", Instant.now(), "sha",
+						HostLock.HostDetails.empty(), List.of() ),
 				null );
 
 		scanner.tick();
@@ -161,31 +166,28 @@ class WorldStatusScannerTest
 	}
 
 	@Test
-	void pollsTheActiveWorldEventsOnEveryTickAndDeliversThem()
+	void announcesOnlyNewWantsToPlayAndNeverOnTheFirstSighting()
 	{
-		AtomicInteger polls = new AtomicInteger();
 		List<String> delivered = new ArrayList<>();
-		WorldStatusScanner scanner = new WorldStatusScanner( () -> List.of( "a/uno" ), repo -> free(), null );
-		scanner.setEventsReader( repo ->
-		{
-			polls.incrementAndGet();
-			return List.of( new jgit.WorldEvents.WorldEvent( 1L, "guest", "want_to_play", "1-guest-want_to_play.json", "s" ) );
-		} );
-		scanner.setEventListener( ( repo, event ) -> delivered.add( repo + ":" + event.type() ) );
+		List<HostLock.WantToPlay> wants = new ArrayList<>();
+		HostLock.WantToPlay guest = new HostLock.WantToPlay( "guest", Instant.parse( "2026-09-11T00:00:00Z" ) );
+		wants.add( guest );
+		WorldStatusScanner scanner = new WorldStatusScanner( () -> List.of( "a/uno" ), repo -> free( List.copyOf( wants ) ), null );
+		scanner.setWantToPlayListener( ( repo, want ) -> delivered.add( repo + ":" + want.nick() ) );
 
-		// Sin repo activo: solo el refresco normal del mundo recoge sus eventos
+		// Primer avistamiento: lo que ya estaba no se anuncia (evita rafagas al arrancar)
 		scanner.tick();
-		assertEquals( 1, polls.get() );
-		assertEquals( List.of( "a/uno:want_to_play" ), delivered );
+		assertTrue( delivered.isEmpty() );
 
-		// Foto fresca y sin activo: ningun poll extra
+		// Mismo estado en el siguiente refresco: nada nuevo
+		scanner.ageStatusForTests( "a/uno", 120 );
 		scanner.tick();
-		assertEquals( 1, polls.get() );
+		assertTrue( delivered.isEmpty() );
 
-		// Con el mundo ACTIVO, sus eventos se consultan en cada tick
-		scanner.setActiveRepo( "a/uno" );
+		// Entra alguien nuevo: solo ese se anuncia
+		wants.add( new HostLock.WantToPlay( "otro", Instant.parse( "2026-09-11T00:05:00Z" ) ) );
+		scanner.ageStatusForTests( "a/uno", 120 );
 		scanner.tick();
-		scanner.tick();
-		assertEquals( 3, polls.get() );
+		assertEquals( List.of( "a/uno:otro" ), delivered );
 	}
 }

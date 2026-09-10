@@ -170,10 +170,10 @@ class MinecraftServerE2ETest
 
 		assertTrue( ready.await( 240, TimeUnit.SECONDS ), "El server no llego a Done. Consola:\n" + consoleTail( console ) );
 
-		// ---- Publicar la foto del host como hace la app --------------------
-		HostLock.publishDetails( new HostLock.HostDetails( "127.0.0.1:" + port,
-				presence.snapshot().onlineCount(), presence.snapshot().maxPlayers(), MINECRAFT_VERSION ) );
-		assertTrue( HostLock.heartbeat( worldRepo ) );
+		// ---- El server real contesta al ping de lista: es la prueba de vida ----
+		app.ServerPing.Result alive = app.ServerPing.ping( "127.0.0.1:" + port );
+		assertTrue( alive.reachable(), "el server de Minecraft debe contestar al status ping" );
+		assertEquals( presence.snapshot().maxPlayers(), alive.maxPlayers() );
 
 		// ---- Un JUGADOR real entra por protocolo ---------------------------
 		MinecraftProtocol protocol = new MinecraftProtocol( BOT_NAME );

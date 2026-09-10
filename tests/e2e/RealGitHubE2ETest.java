@@ -74,16 +74,15 @@ class RealGitHubE2ETest
 		Assumptions.assumeTrue( !before.locked() || before.stale() || before.mine(),
 				"El repo de ensayo tiene un candado ajeno fresco: revisar " + repo );
 
+		// La direccion viaja en la misma escritura que reclama el hosting
+		HostLock.publishDetails( new HostLock.HostDetails( "e2e.test:25565", -1, -1, "1.21.7" ) );
 		HostLock.AcquireResult acquired = HostLock.acquire( repo );
 		assertTrue( acquired.acquired(), acquired.message() );
-
-		HostLock.publishDetails( new HostLock.HostDetails( "e2e.test:25565", 1, 4, "1.21.7" ) );
-		assertTrue( HostLock.heartbeat( repo ) );
 
 		HostLock.Status published = HostLock.readStatus( repo );
 		assertTrue( published.locked() && published.mine() );
 		assertEquals( "e2e.test:25565", published.details().tunnelAddress() );
-		assertEquals( 1, published.details().onlinePlayers() );
+		assertEquals( "1.21.7", published.details().minecraftVersion() );
 
 		assertTrue( HostLock.release( repo ) );
 		assertFalse( HostLock.readStatus( repo ).locked() );

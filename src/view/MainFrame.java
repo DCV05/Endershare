@@ -128,7 +128,6 @@ public final class MainFrame
 	public static String[] cloudInUseReminderText;
 	public static JMenuItem cloudInUseReminderMenuText;
 	public static MainFrame window = null;
-	private static java.util.Timer hostLockHeartbeatTimer = null;
 	private static PlayitTunnel activePlayitTunnel = null;
 
 	private JFrame frame;
@@ -214,11 +213,7 @@ public final class MainFrame
 			if( dashboard != null )
 				dashboard.showTransferProgress( snapshot.title(), snapshot.detail(), snapshot.percent(), snapshot.active() );
 		} ) );
-		// El mapa avisa cuando pasa de dibujar a vigilar (y al reves): sin esto la
-		// pantalla se quedaria en "construyendo" para siempre
-		app.WorldMap.setStateListener( () -> SwingUtilities.invokeLater( this::refreshWorldMapState ) );
-		worldStatusScanner.setEventsReader( jgit.WorldEvents::fetchNew );
-		worldStatusScanner.setEventListener( this::onWorldEvent );
+		worldStatusScanner.setWantToPlayListener( this::onWantToPlay );
 		worldStatusScanner.start();
 		startLinkSeeker();
 	}
@@ -282,30 +277,21 @@ public final class MainFrame
 	}
 
 	/**
-	 * Evento de otro peer llegado por el canal de GitHub. Los arranques/paradas
-	 * de host ya se notifican via transiciones del candado: aqui solo van a la
-	 * actividad; la notificacion de escritorio queda para el "quiero jugar".
+	 * Otro peer pulso WANT TO PLAY en un mundo del tablero (llega por el fichero
+	 * de hosting). Los arranques/paradas de host ya se notifican via transiciones
+	 * del candado; aqui solo el "quiero jugar", y solo si es reciente.
 	 */
-	private void onWorldEvent( String repoFullName, jgit.WorldEvents.WorldEvent event )
+	private void onWantToPlay( String repoFullName, HostLock.WantToPlay want )
 	{
 		String me = quietNickname();
-		if( me != null && me.equalsIgnoreCase( event.nick() ) )
+		if( me != null && me.equalsIgnoreCase( want.nick() ) )
 			return;
-		if( System.currentTimeMillis() - event.atMillis() > 10 * 60 * 1000L )
+		if( want.at() == null || want.at().isBefore( java.time.Instant.now().minusSeconds( 10 * 60 ) ) )
 			return;
 		String world = repoFullName.contains( "/" ) ? repoFullName.substring( repoFullName.indexOf( '/' ) + 1 ) : repoFullName;
-		switch( event.type() )
-		{
-			case "want_to_play" ->
-			{
-				String message = event.nick() + " wants to play " + world;
-				app.Notifier.notifyWorldEvent( "Endershare", message );
-				appendDashboardActivity( message );
-			}
-			case "host_started" -> appendDashboardActivity( event.nick() + " started hosting " + world );
-			case "host_stopped" -> appendDashboardActivity( event.nick() + " stopped hosting " + world );
-			default -> appendDashboardActivity( event.nick() + " · " + event.type() + " · " + world );
-		}
+		String message = want.nick() + " wants to play " + world;
+		app.Notifier.notifyWorldEvent( "Endershare", message );
+		appendDashboardActivity( message );
 	}
 
 	/**
@@ -354,10 +340,6 @@ public final class MainFrame
 			if( repo != null )
 				repos.add( repo );
 		}
-		// De paso se refresca cual es el mundo activo: corre en el hilo del
-		// escaner en cada tick, asi el canal de eventos sigue al server abierto
-		File opened = serverOpenedDirectory;
-		worldStatusScanner.setActiveRepo( opened == null ? null : repoFullNameForPath( opened.getPath() ) );
 		return new java.util.ArrayList<>( repos );
 	}
 
@@ -378,29 +360,17 @@ public final class MainFrame
 
 	/**
 	 * Limpieza de ultimo recurso ante un kill, un cierre forzado o el apagado del
-	 * sistema: sin esto el proceso hijo de Forge sigue vivo huerfano y el host lock
-	 * de GitHub se queda cogido hasta que caduca el lease (incidente real).
-	 *
-	 * <p>El renderizador del mapa tambien es un proceso aparte y tambien se queda
-	 * huerfano: paso de verdad, un renderizador de una sesion cerrada siguio cinco
-	 * horas comiendo un nucleo y peleandose con el nuevo por la misma carpeta.</p>
+	 * sistema: sin esto el proceso hijo de Forge sigue vivo huerfano y el mundo
+	 * queda marcado como hosteado por nosotros (incidente real).
 	 *
 	 * SIGKILL y un corte de corriente se saltan igualmente este gancho; para esos
-	 * casos la red de seguridad es la caducidad del lease y, para el mapa, la nota
-	 * con el numero de proceso que se limpia al arrancar.
+	 * casos la red de seguridad es que el server apagado deja de contestar y el
+	 * candado se puede relevar.
 	 */
 	private void installShutdownCleanup()
 	{
 		Runtime.getRuntime().addShutdownHook( new Thread( () ->
 		{
-			try
-			{
-				app.WorldMap.stopRendering();
-			}
-			catch( RuntimeException rendererFailure )
-			{
-				app.Log.event( "WORLD_MAP", "El renderizador no pudo pararse al cerrar", rendererFailure );
-			}
 			Process orphan = serverProcess;
 			if( orphan != null && orphan.isAlive() )
 			{
@@ -424,9 +394,9 @@ public final class MainFrame
 				}
 				catch( RuntimeException releaseFailure )
 				{
-					// Ya estamos apagando: si la red falla aqui no queda a quien avisar y el
-					// lease caduca solo, asi que se deja constancia y se sigue cerrando
-					app.Log.event( "SERVER_LIFECYCLE", "El host lock no pudo liberarse al cerrar; caducara solo", releaseFailure );
+					// Ya estamos apagando: si la red falla aqui no queda a quien avisar; el
+					// server apagado dejara de contestar y el candado se podra relevar
+					app.Log.event( "SERVER_LIFECYCLE", "El hosting no pudo liberarse al cerrar; el server dejara de contestar", releaseFailure );
 				}
 			}
 		}, "endershare-shutdown-cleanup" ) );
@@ -945,7 +915,7 @@ public final class MainFrame
 				new Thread( () ->
 				{
 					String repo = entry.remoteOnly() ? entry.path() : repoFullNameForPath( entry.path() );
-					if( repo != null && jgit.WorldEvents.publish( repo, "want_to_play" ) )
+					if( repo != null && HostLock.wantToPlay( repo ) )
 						appendDashboardActivity( "Ping sent: you want to play " + entry.name() );
 				}, "endershare-want-to-play" ).start();
 			}
@@ -1059,27 +1029,6 @@ public final class MainFrame
 					else
 						ForgeUtils.sendCommand( command, serverProcess, serverWriter );
 				}
-			}
-			@Override
-			public void openWorldMap()
-			{
-				openWorldMapInBrowser();
-			}
-			@Override
-			public void buildWorldMap( boolean fullDetail )
-			{
-				startWorldMapBuildFromButton( fullDetail );
-			}
-			@Override
-			public void stopWorldMap()
-			{
-				app.WorldMap.stopRendering();
-				refreshWorldMapState();
-			}
-			@Override
-			public void setWorldMapEnabled( boolean enabled )
-			{
-				changeWorldMapEnabled( enabled );
 			}
 		} );
 	}
@@ -1331,7 +1280,6 @@ public final class MainFrame
 			publicUrlAddress = remoteHostTunnelAddress;
 		}
 		dashboard.showPublicUrl( publicUrlEnabled, publicUrlAddress );
-		refreshWorldMapState();
 		turnOnOffBtn = dashboard.primaryActionButton();
 		consoleArea = dashboard.consoleArea();
 	}
@@ -1457,211 +1405,6 @@ public final class MainFrame
 		linkedRepoCacheValue = linked;
 		linkedRepoCacheAtMillis = now;
 		return linked;
-	}
-
-	/**
-	 * Cierto cuando hay un jar de BlueMap en la carpeta mods del servidor. Salida
-	 * unica con variable result en vez de do-while: el break pertenece al for.
-	 */
-	private void refreshWorldMapState()
-	{
-		File opened = serverOpenedDirectory;
-		if( opened == null )
-		{
-			dashboard.showMapState( false, false, false, null );
-			return;
-		}
-		Path repository = opened.toPath();
-		dashboard.showMapState( app.WorldMap.isEnabledFor( repository ), app.WorldMap.hasBuiltMap( repository ),
-				app.WorldMap.isRenderingFor( repository ), app.WorldMap.isWatchingFor( repository ),
-				app.WorldMap.currentUrl().orElse( null ) );
-	}
-
-	/**
-	 * Abre el mapa. Si el visor no se esta sirviendo hay que levantarlo primero:
-	 * el proceso sirve la web nada mas arrancar, asi que se abre igual aunque
-	 * todavia le queden regiones por dibujar.
-	 */
-	private void openWorldMapInBrowser()
-	{
-		File opened = serverOpenedDirectory;
-		java.util.Optional<String> served = opened == null ? app.WorldMap.currentUrl()
-				: app.WorldMap.viewerUrlFor( opened.toPath() );
-		if( served.isPresent() )
-		{
-			// Otra vez aqui a proposito: al construir el mapa el guion se deja antes
-			// de que el renderizador desempaquete el visor, y no hay garantia de que
-			// lo respete. Mirar la primera linea de un fichero no cuesta nada, y esta
-			// es la ultima ocasion antes de que alguien lo mire de verdad
-			if( opened != null )
-			{
-				try
-				{
-					app.WorldMapViewer.install( app.WorldMap.directoryFor( opened.toPath() ) );
-				}
-				catch( java.io.IOException notInstalled )
-				{
-					// Sin guion se ven chinchetas planas, que es lo de siempre: no es
-					// motivo para no abrir el mapa
-					app.Log.event( "MAP_VIEWER", "No se pudo dejar el guion del muñeco 3D", notInstalled );
-				}
-			}
-			ForgeUtils.openURL( served.get() );
-		}
-		else
-		{
-			// Ver el mapa es VER el mapa: se levanta el visor sirviendo lo que ya hay
-			// en disco y no se dibuja ni un tile. Antes esto arrancaba el renderizador
-			// con -ruw y la r lanzaba una pasada de dibujo entera
-			startWorldMapServer();
-		}
-	}
-
-	/**
-	 * Levanta el visor para mirar el mapa. No dibuja nada, asi que no hay barra de
-	 * progreso ni espera: o hay tiles en disco y se ven, o no los hay.
-	 */
-	private void startWorldMapServer()
-	{
-		File opened = serverOpenedDirectory;
-		if( opened == null )
-		{
-			JOptionPane.showMessageDialog( frame, "Open a server first and then build its map.", "World map",
-					JOptionPane.INFORMATION_MESSAGE );
-			return;
-		}
-		Path repository = opened.toPath();
-		if( !app.WorldMap.hasBuiltMap( repository ) )
-		{
-			JOptionPane.showMessageDialog( frame,
-					"There is no map yet for this world. Press BUILD MAP to draw it once; after that you can open it "
-							+ "whenever you want and it will not be redrawn.",
-					"World map", JOptionPane.INFORMATION_MESSAGE );
-			return;
-		}
-		java.util.Optional<Path> world = app.WorldMap.locateWorld( repository );
-		if( world.isEmpty() )
-			return;
-		boolean fullDetail = app.WorldMap.wasBuiltWithFullDetail( repository );
-		new SwingWorker<String, Void>()
-		{
-			@Override
-			protected String doInBackground() throws Exception
-			{
-				app.WorldMap.startServing( repository, world.get(), fullDetail );
-				return app.WorldMap.viewerUrlFor( repository ).orElse( app.WorldMap.currentUrl().orElse( null ) );
-			}
-
-			@Override
-			protected void done()
-			{
-				try
-				{
-					String url = get();
-					if( url != null )
-						ForgeUtils.openURL( url );
-				}
-				catch( InterruptedException interrupted )
-				{
-					Thread.currentThread().interrupt();
-				}
-				catch( java.util.concurrent.ExecutionException failure )
-				{
-					Throwable cause = failure.getCause() == null ? failure : failure.getCause();
-					JOptionPane.showMessageDialog( frame, "The map could not be opened.\n\n" + cause.getMessage(),
-							"World map", JOptionPane.ERROR_MESSAGE );
-				}
-				refreshWorldMapState();
-			}
-		}.execute();
-	}
-
-	/**
-	 * El boton del panel. Si no hay mapa, lo construye; si ya lo hay, pulsarlo
-	 * significa rehacerlo entero, y eso se pregunta antes.
-	 *
-	 * <p>Rehacer no es un capricho de la interfaz: es la unica forma de que se
-	 * apliquen cambios en COMO se dibuja el mapa, porque el renderizador solo
-	 * mira si han cambiado los ficheros del mundo, no su configuracion. Pero son
-	 * horas de disco, asi que nadie deberia acabar ahi sin querer.</p>
-	 */
-	private void startWorldMapBuildFromButton( boolean fullDetail )
-	{
-		File opened = serverOpenedDirectory;
-		// Sobre un mundo sin mapa el boton lo construye, y ahi no hay nada que
-		// rehacer ni nada que preguntar
-		boolean redrawEverything = opened != null && app.WorldMap.hasBuiltMap( opened.toPath() );
-		if( redrawEverything )
-		{
-			int answer = JOptionPane.showConfirmDialog( frame,
-					"This redraws the whole map from scratch: hours of work and a busy disk the whole time.\n\n"
-							+ "You only need it if the map looks wrong.\n"
-							+ "To see recent changes you do not need this: the map already updates by itself "
-							+ "wherever you build or mine.\n\nRedraw everything?",
-					"Rebuild map", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE );
-			if( answer != JOptionPane.YES_OPTION )
-				return;
-		}
-		startWorldMapBuild( fullDetail, redrawEverything );
-	}
-
-	/**
-	 * Construye el mapa 3D desde la copia local del mundo. Nunca toca el
-	 * servidor de nadie ni escribe dentro del repositorio.
-	 *
-	 * @param redrawEverything rehacerlo entero. Son horas y todo el disco: solo
-	 *            cuando lo pide una persona a proposito
-	 */
-	private void startWorldMapBuild( boolean fullDetail, boolean redrawEverything )
-	{
-		File opened = serverOpenedDirectory;
-		if( opened == null )
-		{
-			JOptionPane.showMessageDialog( frame, "Open a server first and then build its map.", "World map",
-					JOptionPane.INFORMATION_MESSAGE );
-			return;
-		}
-		Path repository = opened.toPath();
-		java.util.Optional<Path> world = app.WorldMap.locateWorld( repository );
-		if( world.isEmpty() )
-		{
-			JOptionPane.showMessageDialog( frame,
-					"That server has no world files yet. Start it once so Minecraft creates the world, then build the map.",
-					"World map", JOptionPane.INFORMATION_MESSAGE );
-			return;
-		}
-
-		refreshWorldMapState();
-		new SwingWorker<String, Void>()
-		{
-			@Override
-			protected String doInBackground() throws Exception
-			{
-				return app.WorldMap.start( repository, world.get(), fullDetail, serverIsOn,
-						redrawEverything ? app.WorldMap.Mode.REDRAW_EVERYTHING : app.WorldMap.Mode.UPDATE );
-			}
-
-			@Override
-			protected void done()
-			{
-				try
-				{
-					ForgeUtils.openURL( get() );
-				}
-				catch( InterruptedException interrupted )
-				{
-					Thread.currentThread().interrupt();
-				}
-				catch( java.util.concurrent.ExecutionException failure )
-				{
-					// SwingWorker envuelve la excepcion real: al usuario le sirve la de dentro
-					Throwable cause = failure.getCause() == null ? failure : failure.getCause();
-					JOptionPane.showMessageDialog( frame, "The map could not be built.\n\n" + cause.getMessage(),
-							"World map", JOptionPane.ERROR_MESSAGE );
-				}
-				refreshWorldMapState();
-			}
-		}.execute();
 	}
 
 	private volatile List<MinecraftDashboard.ServerEntry> recentServersCache = null;
@@ -2059,214 +1802,6 @@ public final class MainFrame
 		openServerOptions( contentPane );
 		showDashboardPage( MinecraftDashboard.Page.OVERVIEW );
 		appendDashboardActivity( LoaderKind.detect( candidate.toPath() ).displayName() + " server opened: " + candidate.getName() );
-		stopBlockActivityWatcher();
-		stopLivePlayersWatcher();
-		resumeWorldMapWatch();
-		refreshBlockActivityWatcher();
-		refreshLivePlayersWatcher();
-	}
-
-	/** Vigilante de bloques del mundo abierto; null si no hay ninguno en marcha. */
-	private app.BlockActivityWatcher blockActivityWatcher = null;
-	/** Vigilante de posiciones de jugador; null si no hay ninguno en marcha. */
-	private app.LivePlayersWatcher livePlayersWatcher = null;
-
-	/**
-	 * Arranca (o para) las posiciones en vivo sobre el mapa.
-	 *
-	 * <p>Va atado al mapa y al servidor: sin mapa no hay donde pintarlas, y con
-	 * el servidor parado no hay quien las publique.</p>
-	 */
-	private void refreshLivePlayersWatcher()
-	{
-		File opened = serverOpenedDirectory;
-		Path repository = opened == null ? null : opened.toPath();
-		boolean wanted = repository != null && serverIsOn && app.WorldMap.isEnabledFor( repository );
-
-		if( !wanted )
-		{
-			stopLivePlayersWatcher();
-			return;
-		}
-		if( livePlayersWatcher != null && livePlayersWatcher.isRunning() )
-			return;
-		java.util.Optional<Path> world = app.WorldMap.locateWorld( repository );
-		if( world.isEmpty() )
-			return;
-
-		try
-		{
-			// El guion viaja con el mundo: al instalarlo aqui llega solo a las
-			// demas maquinas en el siguiente respaldo
-			if( app.LivePlayers.installScript( world.get() ) )
-				appendDashboardActivity( "Player tracking script added to this world" );
-		}
-		catch( IOException notInstalled )
-		{
-			app.Log.event( "LIVE_PLAYERS", "No se pudo instalar el guion de posiciones", notInstalled );
-			return;
-		}
-
-		// El guion lo carga Carpet, no nosotros: se le pide por la consola
-		ForgeUtils.sendCommand( "script load " + app.LivePlayers.SCRIPT_NAME, serverProcess, serverWriter );
-		livePlayersWatcher = new app.LivePlayersWatcher( repository, world.get(), players ->
-		{
-		} );
-		livePlayersWatcher.start();
-	}
-
-	private void stopLivePlayersWatcher()
-	{
-		if( livePlayersWatcher == null )
-			return;
-		if( serverIsOn && serverProcess != null && serverProcess.isAlive() )
-			ForgeUtils.sendCommand( "script unload " + app.LivePlayers.SCRIPT_NAME, serverProcess, serverWriter );
-		livePlayersWatcher.stop();
-		livePlayersWatcher = null;
-	}
-
-	/**
-	 * Arranca (o para) el seguimiento de bloques del mundo abierto.
-	 *
-	 * <p>Va atado al mapa: sin mapa encendido no hay donde pintar los
-	 * marcadores, asi que no tiene sentido estar mirando la base del mod.</p>
-	 */
-	private void refreshBlockActivityWatcher()
-	{
-		File opened = serverOpenedDirectory;
-		Path repository = opened == null ? null : opened.toPath();
-		boolean wanted = repository != null && app.WorldMap.isEnabledFor( repository );
-
-		if( !wanted )
-		{
-			stopBlockActivityWatcher();
-			return;
-		}
-		if( blockActivityWatcher != null && blockActivityWatcher.isRunning() )
-			return;
-		java.util.Optional<Path> world = app.WorldMap.locateWorld( repository );
-		if( world.isEmpty() )
-			return;
-
-		blockActivityWatcher = new app.BlockActivityWatcher( repository, world.get(), this::onBlockActivity );
-		if( !blockActivityWatcher.detectorInstalled() )
-		{
-			// Sin el mod no hay nada que leer. No es un error: es que ese mundo aun
-			// no lleva el detector de bloques
-			blockActivityWatcher = null;
-			return;
-		}
-		blockActivityWatcher.start();
-		appendDashboardActivity( "Watching block activity on this world" );
-	}
-
-	private void stopBlockActivityWatcher()
-	{
-		if( blockActivityWatcher != null )
-		{
-			blockActivityWatcher.stop();
-			blockActivityWatcher = null;
-		}
-	}
-
-	/** Llega desde el hilo del vigilante: a la interfaz solo se entra por el EDT. */
-	private void onBlockActivity( java.util.List<app.BlockActivity> activity )
-	{
-		if( activity.isEmpty() )
-			return;
-		// Con una racha de minado no se llena la actividad de mil lineas iguales:
-		// se enseñan las ultimas y un resumen del resto
-		int shown = Math.min( 3, activity.size() );
-		for( int index = activity.size() - shown; index < activity.size(); index++ )
-			appendDashboardActivity( activity.get( index ).describe() );
-		if( activity.size() > shown )
-			appendDashboardActivity( "…and " + (activity.size() - shown) + " more block changes" );
-	}
-
-	/**
-	 * Enciende o apaga el mapa de este server. Al apagarlo se para el render en
-	 * marcha: dejarlo trabajando para un mapa que ya nadie quiere ver seria
-	 * gastar procesador por nada.
-	 */
-	private void changeWorldMapEnabled( boolean enabled )
-	{
-		File opened = serverOpenedDirectory;
-		if( opened == null )
-			return;
-		Path repository = opened.toPath();
-		try
-		{
-			app.WorldMap.setEnabledFor( repository, enabled );
-		}
-		catch( IOException notSaved )
-		{
-			app.Log.event( "WORLD_MAP", "No se pudo guardar si el mapa esta activado", notSaved );
-		}
-		if( !enabled && app.WorldMap.isRenderingFor( repository ) )
-			app.WorldMap.stopRendering();
-		refreshBlockActivityWatcher();
-		refreshLivePlayersWatcher();
-		refreshWorldMapState();
-		appendDashboardActivity( enabled ? "3D map enabled for this server" : "3D map disabled for this server" );
-	}
-
-	/**
-	 * Vuelve a dejar servido el mapa de un mundo que ya lo tiene generado.
-	 *
-	 * <p><b>No dibuja</b>. Antes se reanudaba en modo vigilancia (-ruw), que suena
-	 * inofensivo pero empieza recorriendo las 1454 regiones del mundo para ver
-	 * cuales han cambiado: abrir la aplicacion ponia el disco a tope sin que nadie
-	 * hubiera pedido nada. Dibujar es una decision, y la toma el boton.</p>
-	 */
-	private void resumeWorldMapWatch()
-	{
-		File opened = serverOpenedDirectory;
-		if( opened == null )
-			return;
-		Path repository = opened.toPath();
-		// Apagado por defecto: si nadie ha encendido el mapa de este server, no se
-		// renderiza nada ni se gasta un byte
-		if( !app.WorldMap.isEnabledFor( repository ) || !app.WorldMap.hasBuiltMap( repository )
-				|| app.WorldMap.isRenderingFor( repository ) )
-		{
-			refreshWorldMapState();
-			return;
-		}
-		java.util.Optional<Path> world = app.WorldMap.locateWorld( repository );
-		if( world.isEmpty() )
-			return;
-		// La calidad la manda el mapa que ya hay, no la casilla de la pantalla:
-		// mezclar calidades dejaria unas zonas con detalle y otras sin el
-		boolean fullDetail = app.WorldMap.wasBuiltWithFullDetail( repository );
-		new SwingWorker<Void, Void>()
-		{
-			@Override
-			protected Void doInBackground() throws Exception
-			{
-				app.WorldMap.startServing( repository, world.get(), fullDetail );
-				return null;
-			}
-
-			@Override
-			protected void done()
-			{
-				// Un mapa que no arranca no puede interrumpir a nadie con un dialogo:
-				// se queda apagado y el usuario lo enciende desde la pagina si quiere
-				try
-				{
-					get();
-				}
-				catch( InterruptedException interrupted )
-				{
-					Thread.currentThread().interrupt();
-				}
-				catch( java.util.concurrent.ExecutionException failure )
-				{
-					app.Log.event( "WORLD_MAP", "No se pudo reanudar la vigilancia del mapa", failure );
-				}
-				refreshWorldMapState();
-			}
-		}.execute();
 	}
 
 	private void rememberRecentServer( File serverDirectory )
@@ -2413,11 +1948,6 @@ public final class MainFrame
 				}
 
 				setDashboardPhase( Phase.STARTING, "Launching the Forge startup script" );
-				// Si el mundo trae dentro su propio renderizador de mapas, que no dibuje
-				// mientras se juega: peleandose por el disco con el guardado del mundo es
-				// lo que tumba el servidor
-				if( app.ServerSideMap.pauseWhileAnyonePlays( serverOpenedDirectory.toPath() ) )
-					appendDashboardActivity( "In-world map renderer paused while anyone is playing" );
 				playerPresence.reset( ForgeUtils.getMaxPlayers( serverOpenedDirectory.toPath() ) );
 				serverProcess = ForgeUtils.executeMinecraftServer( serverOpenedDirectory.toPath() );
 				if( serverProcess == null )
@@ -2944,10 +2474,6 @@ public final class MainFrame
 			refreshDashboardState();
 		if( line != null && line.contains( "Done" ) )
 			requestPlayerList();
-		// El servidor avisa por consola cuando termina de guardar. Hace falta
-		// saberlo para no pedirle otro guardado mientras sigue con el anterior
-		if( line != null && line.contains( "Saved the game" ) )
-			worldSaveInProgress = false;
 	}
 
 	private void requestPlayerList()
@@ -2988,9 +2514,9 @@ public final class MainFrame
 		{
 			setDashboardPhase( Phase.STOPPING, "Waiting for Forge to save before closing the application" );
 			appendDashboardActivity( "Application close requested; saving the active world" );
-			// Mismo desmontaje que el boton STOP: sin esto la X dejaba el heartbeat
-			// y el tunel vivos y el lock colgado hasta caducar
-			stopHostLockHeartbeat();
+			// Mismo desmontaje que el boton STOP: sin esto la X dejaba el tunel
+			// vivo y el mundo marcado como hosteado
+			stopHostServices();
 			stopPlayitTunnel();
 			GitUtils.serverAutoSaveIsActive = false;
 			ForgeUtils.sendCommand( "/stop", serverProcess, serverWriter );
@@ -3057,8 +2583,7 @@ public final class MainFrame
 			if( processToStop != null && lockRepo != null )
 			{
 				if( HostLock.release( lockRepo ) )
-					appendDashboardActivity( "GitHub host lock released before exit" );
-				jgit.WorldEvents.publish( lockRepo, "host_stopped" );
+					appendDashboardActivity( "World marked as free to host before exit" );
 				activeHostLockRepo = null;
 			}
 
@@ -3368,7 +2893,7 @@ public final class MainFrame
 		frame.setCursor( Cursor.getPredefinedCursor( Cursor.WAIT_CURSOR ) );
 		setDashboardPhase( Phase.STOPPING, "Waiting for Forge to save and close the world" );
 		appendDashboardActivity( "Stop requested; waiting for the Forge process" );
-		stopHostLockHeartbeat();
+		stopHostServices();
 		stopPlayitTunnel();
 		GitUtils.stopAutoSaveAndWait();
 		ForgeUtils.sendCommand( "/stop", serverProcess, serverWriter );
@@ -3415,14 +2940,11 @@ public final class MainFrame
 				String lockRepo = GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() );
 				if( lockRepo != null )
 				{
-					// El commit final de guardado invalida el healthcheck: se libera al instante,
-					// sin esperar la caducidad del lease
+					// Tras el backup verificado el mundo queda libre al instante
 					if( HostLock.release( lockRepo ) )
-						appendDashboardActivity( "GitHub host lock released; the world is free to host" );
+						appendDashboardActivity( "World marked as free to host on GitHub" );
 					else
-						appendDashboardActivity( "The host lock could not be released; it will expire on its own within "
-								+ (HostLock.DEFAULT_LEASE_SECONDS / 60) + " minutes" );
-					jgit.WorldEvents.publish( lockRepo, "host_stopped" );
+						appendDashboardActivity( "The world could not be marked as free; peers will see the server stopped answering" );
 				}
 			}
 			activeHostLockRepo = null;
@@ -3468,9 +2990,13 @@ public final class MainFrame
 	}
 
 	/**
-	 * Arbitra el lock de hosting en GitHub antes de arrancar. Un mundo sin repo
-	 * remoto no tiene nada que arbitrar y pasa directo: el descubrimiento UDP ya
-	 * cubre ese caso dentro de la LAN virtual.
+	 * Reclama el hosting en GitHub antes de arrancar. Un mundo sin repo remoto
+	 * no tiene nada que reclamar y pasa directo: el descubrimiento UDP ya cubre
+	 * ese caso dentro de la LAN virtual.
+	 *
+	 * <p>La direccion publica y la version se publican en la misma escritura del
+	 * candado (se conocen antes de arrancar: el tunel de playit es fijo y la
+	 * version esta en disco), asi el arranque cuesta un solo commit.</p>
 	 */
 	private boolean acquireHostLockForStart( String repoFullName )
 	{
@@ -3480,8 +3006,15 @@ public final class MainFrame
 			if( repoFullName == null )
 				break;
 
-			setDashboardPhase( Phase.DISCOVERING, "Arbitrating the GitHub host lock" );
+			setDashboardPhase( Phase.DISCOVERING, "Checking who is hosting on GitHub" );
+			publishHostDetails();
 			HostLock.AcquireResult lock = HostLock.acquire( repoFullName );
+			if( !lock.acquired() && lock.blockedByPeer() && lock.canTakeOver() )
+			{
+				// El host apuntado no contesta: relevarlo es decision de la persona
+				if( askToTakeOver( lock.message() ) )
+					lock = HostLock.acquire( repoFullName, true );
+			}
 			if( lock.acquired() )
 			{
 				activeHostLockRepo = repoFullName;
@@ -3494,8 +3027,9 @@ public final class MainFrame
 			// dashboard. Cualquier otro motivo si es un fallo que hay que resolver
 			if( lock.blockedByPeer() )
 			{
-				setDashboardPhase( Phase.REMOTE_HOST, lock.message() );
-				SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( frame, lock.message(),
+				String message = lock.message();
+				setDashboardPhase( Phase.REMOTE_HOST, message );
+				SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( frame, message,
 						"Another peer is hosting", JOptionPane.INFORMATION_MESSAGE ) );
 			}
 			else
@@ -3506,167 +3040,47 @@ public final class MainFrame
 		return result;
 	}
 
-	// ---- FASE 10 — Servicios de hosting: lock, autoguardado y tunel ----------
+	/** Pregunta en el EDT y espera la respuesta: corre desde el hilo de arranque. */
+	private boolean askToTakeOver( String situation )
+	{
+		final boolean[] answer = { false };
+		try
+		{
+			SwingUtilities.invokeAndWait( () -> answer[0] = JOptionPane.showConfirmDialog( frame,
+					situation + "\n\nIf you are sure they are not playing, you can take over hosting.\n"
+							+ "Never do this while the other peer is actually running the world.\n\nTake over?",
+					"Host not answering", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE ) == JOptionPane.YES_OPTION );
+		}
+		catch( Exception dialogFailure )
+		{
+			// Sin respuesta clara no se releva a nadie
+			answer[0] = false;
+		}
+		return answer[0];
+	}
+
+	// ---- FASE 10 — Servicios de hosting: autoguardado y tunel ----------------
 
 	/**
-	 * Se dispara desde el gancho "Done" de la consola: heartbeat del host lock mas
-	 * el autoguardado del mundo en vivo. Hasta ese momento Forge todavia esta
-	 * cargando y no tiene sentido anunciar que este peer es el host.
+	 * Se dispara desde el gancho "Done" de la consola: autoguardado del mundo en
+	 * vivo y tunel publico. El candado ya se escribio al arrancar, con la
+	 * direccion dentro; a partir de aqui la prueba de vida es el propio server
+	 * contestando al ping, sin nada mas que publicar.
 	 */
 	public void startHostServices()
 	{
-		String repoFullName = activeHostLockRepo;
-		if( repoFullName != null )
-		{
-			stopHostLockHeartbeat();
-			link.MapPublisher.start( serverOpenedDirectory );
-			hostLockHeartbeatTimer = new java.util.Timer( "endershare-host-lock-heartbeat", true );
-			hostLockHeartbeatTimer.scheduleAtFixedRate( new java.util.TimerTask()
-			{
-				private int consecutiveFailures = 0;
-				@Override
-				public void run()
-				{
-					if( !serverIsOn || serverProcess == null || !serverProcess.isAlive() )
-					{
-						// Forge murió solo: sin server no se sostiene el lease; caducará y otro podrá hostear
-						stopHostLockHeartbeat();
-						return;
-					}
-					// Cada latido lleva la foto fresca: tunel, aforo y version, para que
-					// los invitados lo vean sin mas canal que el propio candado
-					publishHostDetails();
-					if( HostLock.heartbeat( repoFullName ) )
-					{
-						consecutiveFailures = 0;
-						appendDashboardActivity( "Host lock heartbeat confirmed on GitHub" );
-					}
-					else
-					{
-						consecutiveFailures++;
-						appendDashboardActivity( "Host lock heartbeat failed; the lease may expire in "
-								+ (HostLock.DEFAULT_LEASE_SECONDS / 60) + " minutes" );
-						// 3 fallos seguidos = 15 min sin renovar: el lease ya caducó y otro peer
-						// podría arrancar el mismo mundo — esto tiene que verse, no solo loguearse
-						if( consecutiveFailures >= 3 )
-						{
-							setDashboardFailure( "GitHub unreachable: the host lock lease expired. "
-									+ "Check your connection — another peer could start this world in parallel." );
-						}
-					}
-				}
-			}, HostLock.HEARTBEAT_SECONDS * 1000L, HostLock.HEARTBEAT_SECONDS * 1000L );
-		}
 		if( GitUtils.autoSaveSecondsInterval > 0 && isGitHubSelected() && TokenStore.sessionIsOpened() )
 		{
 			GitUtils.activeAutoSave();
 		}
-		startWorldMapLiveUpdates();
-		refreshLivePlayersWatcher();
 		startPlayitTunnelIfConfigured();
-		if( repoFullName != null )
-		{
-			// Latido inmediato fuera de ciclo: el primero programado tarda 5 minutos
-			// y la direccion de conexion debe estar visible para los invitados YA
-			new Thread( () ->
-			{
-				publishHostDetails();
-				HostLock.heartbeat( repoFullName );
-				jgit.WorldEvents.publish( repoFullName, "host_started" );
-			}, "endershare-host-details-publish" ).start();
-		}
 	}
 
 	/**
-	 * Cada cuanto se le pide al mundo que baje a disco lo que lleva en memoria.
-	 *
-	 * <p>Era un minuto y <b>tiraba el servidor</b>. En un mundo grande y con el
-	 * disco ocupado, un guardado tarda 45 segundos; pidiendo otro al minuto, el
-	 * servidor se pasaba la vida guardando hasta que su propio vigilante lo daba
-	 * por colgado y lo mataba (mata a los 60 segundos de tick). Cinco minutos es
-	 * el ritmo al que Minecraft guarda por su cuenta.</p>
+	 * Compone la direccion publica y la version que viajan en el fichero de
+	 * hosting. Los jugadores no se publican: los invitados los ven en vivo con el
+	 * ping al server.
 	 */
-	static final int MAP_LIVE_SAVE_SECONDS = 300;
-	/** Tope de espera por un guardado que no contesta, para no quedarse mudo. */
-	static final int MAP_LIVE_SAVE_TIMEOUT_SECONDS = 900;
-	private java.util.Timer worldMapLiveTimer = null;
-	private volatile boolean worldSaveInProgress = false;
-	private volatile long worldSaveAskedAt = 0;
-
-	/**
-	 * Hace que el mapa se vea vivo mientras se juega.
-	 *
-	 * <p>El renderizador vigila los ficheros de region, pero Minecraft no los
-	 * escribe al momento: se los guarda en memoria y los baja a disco cada varios
-	 * minutos. Sin esto, lo que construyes tarda un rato en aparecer en el mapa
-	 * aunque todo lo demas funcione.</p>
-	 *
-	 * <p><b>Nunca se pide un guardado si el anterior sigue en marcha.</b> Esa fue
-	 * la causa de una caida real del servidor: guardados encadenados hasta que el
-	 * vigilante de Minecraft lo dio por colgado.</p>
-	 *
-	 * <p>Solo se pide mientras haya un mapa vigilando: a quien no usa el mapa no
-	 * se le cobra ni un guardado de mas.</p>
-	 */
-	private void startWorldMapLiveUpdates()
-	{
-		stopWorldMapLiveUpdates();
-		worldMapLiveTimer = new java.util.Timer( "endershare-world-map-live", true );
-		worldMapLiveTimer.scheduleAtFixedRate( new java.util.TimerTask()
-		{
-			@Override
-			public void run()
-			{
-				File opened = serverOpenedDirectory;
-				if( !serverIsOn || serverProcess == null || !serverProcess.isAlive() || opened == null )
-				{
-					stopWorldMapLiveUpdates();
-					return;
-				}
-				if( !app.WorldMap.isRenderingFor( opened.toPath() ) )
-					return;
-				if( !mayAskForAnotherSave() )
-					return;
-				worldSaveInProgress = true;
-				worldSaveAskedAt = System.currentTimeMillis();
-				ForgeUtils.sendCommand( "save-all", serverProcess, serverWriter );
-			}
-		}, MAP_LIVE_SAVE_SECONDS * 1000L, MAP_LIVE_SAVE_SECONDS * 1000L );
-	}
-
-	/**
-	 * Si el guardado anterior sigue en marcha, no se pide otro.
-	 *
-	 * <p>El tope de espera existe por si el aviso de "guardado" se pierde —una
-	 * consola que se corta, una version que lo escribe distinto—: sin el, un solo
-	 * aviso perdido dejaria el mapa congelado para siempre.</p>
-	 */
-	static boolean mayAskForAnotherSave( boolean saveInProgress, long askedAt, long now )
-	{
-		if( !saveInProgress )
-			return true;
-		return now - askedAt > MAP_LIVE_SAVE_TIMEOUT_SECONDS * 1000L;
-	}
-
-	private boolean mayAskForAnotherSave()
-	{
-		boolean may = mayAskForAnotherSave( worldSaveInProgress, worldSaveAskedAt, System.currentTimeMillis() );
-		if( may && worldSaveInProgress )
-			app.Log.event( "WORLD_MAP", "El guardado anterior no contesto; se pide otro" );
-		return may;
-	}
-
-	private void stopWorldMapLiveUpdates()
-	{
-		worldSaveInProgress = false;
-		if( worldMapLiveTimer != null )
-		{
-			worldMapLiveTimer.cancel();
-			worldMapLiveTimer = null;
-		}
-	}
-
-	/** Construye y publica la foto del host que viaja adjunta al lease del candado. */
 	private void publishHostDetails()
 	{
 		try
@@ -3674,7 +3088,6 @@ public final class MainFrame
 			PlayitAgentFile agent = serverOpenedDirectory == null
 					? null
 					: PlayitAgentFile.load( serverOpenedDirectory.toPath() );
-			PlayerPresenceTracker.Snapshot presence = playerPresence.snapshot();
 			// El tunel de playit manda; sin tunel se publica la IP publica del host
 			// con el puerto del server, que es lo que un peer pega en Minecraft.
 			// Quien elige el camino de la IP abre el puerto en su router el mismo
@@ -3684,29 +3097,23 @@ public final class MainFrame
 					actualServerPort );
 			HostLock.publishDetails( new HostLock.HostDetails(
 					address,
-					presence.onlineCount(),
-					presence.maxPlayers(),
+					-1,
+					-1,
 					serverOpenedDirectory == null
 							? null
 							: ForgeUtils.getMinecraftVersion( serverOpenedDirectory.toPath() ) ) );
 		}
 		catch( Exception detailFailure )
 		{
-			// La publicacion es cosmetica: un fallo aqui jamas debe frenar el latido
+			// La direccion es cosmetica para el candado: sin ella se hostea igual
 			app.Log.event( "HOST_LOCK", "No se pudo componer la foto del host", detailFailure );
 		}
 	}
 
-	private static void stopHostLockHeartbeat()
+	private static void stopHostServices()
 	{
-		if( hostLockHeartbeatTimer != null )
-		{
-			hostLockHeartbeatTimer.cancel();
-			hostLockHeartbeatTimer = null;
-		}
-		// Sin hosting activo no hay foto que publicar en el siguiente lease
+		// Sin hosting activo no hay direccion que publicar en la siguiente escritura
 		HostLock.clearPublishedDetails();
-		link.MapPublisher.stop();
 	}
 
 	/** Levanta el tunel publico opcional de playit.gg si este mundo lo tiene activado. */
