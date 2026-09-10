@@ -1744,14 +1744,38 @@ public final class MainFrame
 					app.MinecraftLauncher.rememberJoinVersion( repo, chosen );
 			}
 
-			// 4. Quick play: version heredada con --quickPlayMultiplayer para que
+			// 4. Mods del mundo: un server Forge/NeoForge exige que el cliente lleve
+			// exactamente sus mods, asi que con copia local el perfil usa una carpeta
+			// de juego propia con los mods del server sincronizados. Fabric se queda
+			// como estaba: sus servers suelen llevar mods solo de servidor y el
+			// jugador tiene los suyos de cliente en la carpeta por defecto
+			Path gameDirectory = null;
+			if( !entry.remoteOnly() && app.MinecraftLauncher.isModdedVersion( baseVersion, version )
+					&& LoaderKind.detect( Path.of( entry.path() ) ) != LoaderKind.FABRIC
+					&& app.ClientMods.worldHasMods( Path.of( entry.path() ) ) )
+			{
+				gameDirectory = app.MinecraftLauncher.worldGameDirectory( minecraftDirectory, entry.name() );
+				try
+				{
+					app.ClientMods.Sync synced = app.ClientMods.sync( Path.of( entry.path() ), gameDirectory );
+					appendDashboardActivity( "Client mods for " + entry.name() + ": " + synced.total() + " in place ("
+							+ synced.copied() + " copied, " + synced.removed() + " removed)" );
+				}
+				catch( IOException syncFailure )
+				{
+					app.Log.event( "MC_LAUNCHER", "No se pudieron sincronizar los mods del cliente", syncFailure );
+					appendDashboardActivity( "Could not copy the world's mods to the client — joining with what is already there" );
+				}
+			}
+
+			// 5. Quick play: version heredada con --quickPlayMultiplayer para que
 			// el juego arranque dentro del server; sin direccion (mundo libre) el
 			// perfil apunta a la version elegida a secas
 			boolean quickPlay = address != null
 					&& app.MinecraftLauncher.writeQuickPlayVersion( minecraftDirectory, baseVersion, address );
 			String profileVersion = quickPlay ? app.MinecraftLauncher.QUICK_PLAY_VERSION_ID : baseVersion;
 			boolean profileReady = app.MinecraftLauncher.upsertProfile(
-					app.MinecraftLauncher.defaultProfilesFile(), entry.name(), profileVersion );
+					app.MinecraftLauncher.defaultProfilesFile(), entry.name(), profileVersion, gameDirectory );
 			boolean launcherOpened = app.MinecraftLauncher.openLauncher();
 
 			String summary;

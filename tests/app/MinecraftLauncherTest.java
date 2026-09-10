@@ -123,4 +123,43 @@ class MinecraftLauncherTest
 			System.clearProperty( "endershare.dataDirectory" );
 		}
 	}
+
+	@Test
+	void offersNeoForgeByItsInheritedVersionEvenThoughTheIdDoesNotContainIt() throws Exception
+	{
+		Path minecraft = temporaryDirectory.resolve( "minecraft" );
+		Path neoforge = Files.createDirectories( minecraft.resolve( "versions/neoforge-21.1.250" ) );
+		Files.writeString( neoforge.resolve( "neoforge-21.1.250.json" ),
+				"{\"id\":\"neoforge-21.1.250\",\"inheritsFrom\":\"1.21.1\",\"type\":\"release\"}" );
+		Path other = Files.createDirectories( minecraft.resolve( "versions/neoforge-20.4.100" ) );
+		Files.writeString( other.resolve( "neoforge-20.4.100.json" ), "{\"id\":\"neoforge-20.4.100\",\"inheritsFrom\":\"1.20.4\"}" );
+		Files.createDirectories( minecraft.resolve( "versions/broken" ) );
+		Files.writeString( minecraft.resolve( "versions/broken/broken.json" ), "{not json" );
+
+		assertEquals( java.util.List.of( "1.21.1", "neoforge-21.1.250" ),
+				MinecraftLauncher.installedVersionCandidates( minecraft, "1.21.1" ) );
+		assertTrue( MinecraftLauncher.isModdedVersion( "neoforge-21.1.250", "1.21.1" ) );
+		assertFalse( MinecraftLauncher.isModdedVersion( "1.21.1", "1.21.1" ) );
+	}
+
+	@Test
+	void profileCanPointAtAWorldGameDirectoryWithAHeapForMods() throws Exception
+	{
+		Path profiles = temporaryDirectory.resolve( "launcher_profiles.json" );
+		Files.writeString( profiles, "{\"profiles\":{}}" );
+		Path gameDirectory = MinecraftLauncher.worldGameDirectory( temporaryDirectory, "Create All" );
+		assertTrue( gameDirectory.endsWith( Path.of( "endershare", "Create_All" ) ) );
+
+		assertTrue( MinecraftLauncher.upsertProfile( profiles, "CreateAll", "neoforge-21.1.250", gameDirectory ) );
+		JsonNode profile = JSON.readTree( Files.readString( profiles ) ).path( "profiles" ).path( MinecraftLauncher.PROFILE_ID );
+		assertEquals( gameDirectory.toString(), profile.path( "gameDir" ).asText() );
+		assertTrue( profile.path( "javaArgs" ).asText().contains( "-Xmx" ) );
+
+		// Un heap fijado por el jugador se respeta; sin carpeta propia, gameDir se quita
+		assertTrue( MinecraftLauncher.upsertProfile( profiles, "CreateAll", "neoforge-21.1.250", gameDirectory ) );
+		assertEquals( MinecraftLauncher.MODDED_HEAP,
+				JSON.readTree( Files.readString( profiles ) ).path( "profiles" ).path( MinecraftLauncher.PROFILE_ID ).path( "javaArgs" ).asText() );
+		assertTrue( MinecraftLauncher.upsertProfile( profiles, "farmland", "1.19", null ) );
+		assertFalse( JSON.readTree( Files.readString( profiles ) ).path( "profiles" ).path( MinecraftLauncher.PROFILE_ID ).has( "gameDir" ) );
+	}
 }

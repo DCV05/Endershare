@@ -26,6 +26,8 @@ public final class MinecraftLauncher
 	// ---- FASE 1 — Perfil en launcher_profiles.json -------------------------
 
 	static final String PROFILE_ID = "endershare-world";
+	/** Heap para un perfil con mods si el jugador no fijo ninguno. */
+	static final String MODDED_HEAP = "-Xmx6G";
 	private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 
 	private MinecraftLauncher()
@@ -38,6 +40,17 @@ public final class MinecraftLauncher
 	 * hay donde escribir) o el fichero no se pudo tocar.
 	 */
 	public static boolean upsertProfile( Path profilesFile, String worldName, String minecraftVersion )
+	{
+		return upsertProfile( profilesFile, worldName, minecraftVersion, null );
+	}
+
+	/**
+	 * @param gameDirectory carpeta de juego propia del mundo (sus mods), o null
+	 *            para la carpeta por defecto del launcher. Con carpeta propia se
+	 *            asegura un heap de {@value #MODDED_HEAP} si el jugador no fijo
+	 *            uno: un pack de mods con los 2 GB por defecto no arranca
+	 */
+	public static boolean upsertProfile( Path profilesFile, String worldName, String minecraftVersion, Path gameDirectory )
 	{
 		boolean result = false;
 		do
@@ -69,6 +82,17 @@ public final class MinecraftLauncher
 				profile.put( "lastUsed", Instant.now().toString() );
 				if( !profile.has( "created" ) )
 					profile.put( "created", Instant.now().toString() );
+				if( gameDirectory == null )
+				{
+					profile.remove( "gameDir" );
+				}
+				else
+				{
+					profile.put( "gameDir", gameDirectory.toString() );
+					String javaArgs = profile.path( "javaArgs" ).asText( "" );
+					if( !javaArgs.contains( "-Xmx" ) )
+						profile.put( "javaArgs", (MODDED_HEAP + " " + javaArgs).trim() );
+				}
 
 				Files.writeString( profilesFile, JSON_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString( rootObject ) );
 				result = true;
@@ -115,8 +139,9 @@ public final class MinecraftLauncher
 	/**
 	 * Versiones con las que se puede entrar a un mundo de {@code minecraftVersion}:
 	 * SIEMPRE la vanilla exacta (el launcher la descarga solo si falta), y ademas
-	 * las instaladas en {@code versions/} cuyo id la contenga (el Fabric/OptiFine
-	 * del jugador, por si quiere sus mods de cliente o shaders).
+	 * las instaladas en {@code versions/} que la lleven dentro: por el id (Fabric,
+	 * OptiFine, Forge la incluyen) o por {@code inheritsFrom} de su json, que es
+	 * como se reconoce NeoForge ({@code neoforge-21.1.250} hereda de 1.21.1).
 	 */
 	public static java.util.List<String> installedVersionCandidates( Path minecraftDirectory, String minecraftVersion )
 	{
@@ -129,8 +154,8 @@ public final class MinecraftLauncher
 			{
 				listing.filter( Files::isDirectory )
 						.map( directory -> directory.getFileName().toString() )
-						.filter( id -> id.contains( minecraftVersion ) )
 						.filter( id -> !QUICK_PLAY_VERSION_ID.equals( id ) )
+						.filter( id -> id.contains( minecraftVersion ) || minecraftVersion.equals( inheritsFrom( versions.resolve( id ) ) ) )
 						.sorted()
 						.forEach( candidates::add );
 			}
@@ -140,6 +165,40 @@ public final class MinecraftLauncher
 			}
 		}
 		return new java.util.ArrayList<>( candidates );
+	}
+
+	/** Version de la que hereda una instalada ({@code inheritsFrom} de su json), o null. */
+	static String inheritsFrom( Path versionDirectory )
+	{
+		String result = null;
+		Path json = versionDirectory.resolve( versionDirectory.getFileName().toString() + ".json" );
+		if( Files.isRegularFile( json ) )
+		{
+			try
+			{
+				result = JSON_MAPPER.readTree( Files.readString( json ) ).path( "inheritsFrom" ).asText( null );
+			}
+			catch( IOException | RuntimeException unreadable )
+			{
+				// Un json roto no es candidato por herencia; puede seguir siendolo por id
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Un loader modded (Forge, NeoForge, Fabric...) es cualquier candidata que no
+	 * sea la vanilla exacta: es la señal de que el mundo pide sus mods en cliente.
+	 */
+	public static boolean isModdedVersion( String versionId, String minecraftVersion )
+	{
+		return versionId != null && !versionId.equals( minecraftVersion );
+	}
+
+	/** Carpeta de juego propia de un mundo: sus mods no se mezclan con los de otros. */
+	public static Path worldGameDirectory( Path minecraftDirectory, String worldName )
+	{
+		return minecraftDirectory.resolve( "endershare" ).resolve( worldName.replaceAll( "[^A-Za-z0-9._-]", "_" ) );
 	}
 
 	/**
