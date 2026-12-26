@@ -103,6 +103,10 @@ public final class HostLock
 	// Desde cuando no contesta cada host apuntado, para medir el relevo con tiempo
 	// LOCAL transcurrido (dos observaciones del mismo reloj: la hora mal puesta no afecta)
 	private static final Map<String, UnreachableMark> unreachableByRepo = new ConcurrentHashMap<>();
+	// Hosts que han contestado alguna vez: solo de ellos se puede decir que han dejado
+	// de contestar. Quien juega por VPN con el router cerrado no contesta nunca desde
+	// fuera, y darlo por caido dejaba a dos personas abrir el mismo mundo
+	private static final java.util.Set<String> answeredHosts = ConcurrentHashMap.newKeySet();
 
 	private record UnreachableMark( String hostKey, Instant firstFailure )
 	{
@@ -127,6 +131,7 @@ public final class HostLock
 	{
 		pinger = stub == null ? app.ServerPing::ping : stub;
 		unreachableByRepo.clear();
+		answeredHosts.clear();
 		takeoverSeconds = UNREACHABLE_TAKEOVER_SECONDS;
 	}
 
@@ -358,10 +363,14 @@ public final class HostLock
 			app.ServerPing.Result ping = published.tunnelAddress() == null || published.tunnelAddress().isBlank()
 					? app.ServerPing.Result.unreachable()
 					: pinger.apply( published.tunnelAddress() );
-			boolean stale = !ping.reachable() && published.tunnelAddress() != null && !published.tunnelAddress().isBlank()
-					&& unreachableFor( repoFullName, host + "|" + since ) >= takeoverSeconds;
+			String hostKey = repoFullName + "|" + host + "|" + since;
+			boolean stale = !ping.reachable() && answeredHosts.contains( hostKey )
+					&& unreachableFor( repoFullName, hostKey ) >= takeoverSeconds;
 			if( ping.reachable() )
+			{
+				answeredHosts.add( hostKey );
 				unreachableByRepo.remove( repoFullName );
+			}
 
 			HostDetails live = new HostDetails( published.tunnelAddress(),
 					ping.reachable() ? ping.onlinePlayers() : -1,

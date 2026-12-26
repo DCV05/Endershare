@@ -1858,7 +1858,13 @@ public final class GitUtils
 		{
 			var confirmed = git.getRepository().exactRef( "refs/remotes/origin/" + git.getRepository().getBranch() );
 			if( confirmed != null )
-				result = java.time.Instant.ofEpochSecond( history.parseCommit( confirmed.getObjectId() ).getCommitTime() );
+			{
+				// Abrir un mundo tambien es un commit, y no es una copia: se salta
+				history.markStart( history.parseCommit( confirmed.getObjectId() ) );
+				history.setTreeFilter( worldChanges() );
+				RevCommit lastWorld = history.next();
+				result = lastWorld == null ? null : java.time.Instant.ofEpochSecond( lastWorld.getCommitTime() );
+			}
 		}
 		catch( IOException unreadable )
 		{
@@ -2075,6 +2081,12 @@ public final class GitUtils
 					break;
 				}
 
+				// Abrir, liberar o «quiero jugar» son commits de GitHub en esta misma rama,
+				// pero no son mundo: se incorporan aqui. Tomarlos por «un mundo mas nuevo»
+				// apartaba la ultima partida y arrancaba sobre la copia vieja
+				if( absorbHostingCommits( git, local, remote ) )
+					local = repo.resolve( "HEAD" );
+
 				try (RevWalk walk = new RevWalk( repo ))
 				{
 					RevCommit localCommit = walk.parseCommit( local );
@@ -2100,6 +2112,62 @@ public final class GitUtils
 			}
 		} while( false );
 		return result;
+	}
+
+	/**
+	 * Incorpora lo que GitHub tiene de mas cuando es SOLO el fichero de hosting. El
+	 * mundo del disco, tenga o no cambios sin copiar, no se toca.
+	 *
+	 * @return true si HEAD se ha movido
+	 */
+	private static boolean absorbHostingCommits( Git git, ObjectId local, ObjectId remote ) throws IOException, GitAPIException
+	{
+		Repository repo = git.getRepository();
+		ObjectId base;
+		try (RevWalk walk = new RevWalk( repo ))
+		{
+			walk.setRevFilter( org.eclipse.jgit.revwalk.filter.RevFilter.MERGE_BASE );
+			walk.markStart( walk.parseCommit( local ) );
+			walk.markStart( walk.parseCommit( remote ) );
+			RevCommit common = walk.next();
+			base = common == null ? null : common.getId();
+		}
+		if( base == null || base.equals( remote ) || !onlyHostingFileChanged( repo, base, remote ) )
+			return false;
+
+		boolean localHasCommits = !base.equals( local );
+		if( !localHasCommits )
+			git.reset().setMode( org.eclipse.jgit.api.ResetCommand.ResetType.SOFT ).setRef( remote.name() ).call();
+		git.checkout().setStartPoint( remote.name() ).addPath( HostLock.LOCK_FILE_PATH ).call();
+		if( localHasCommits )
+		{
+			// Copias que no llegaron a GitHub: se unen con un commit de dos padres, sin
+			// reescribirlas, y el siguiente push las sube
+			repo.writeMergeCommitMsg( "World backup: joined with the hosting file" );
+			repo.writeMergeHeads( List.of( remote ) );
+			git.commit().call();
+		}
+		return true;
+	}
+
+	private static boolean onlyHostingFileChanged( Repository repo, ObjectId from, ObjectId to ) throws IOException
+	{
+		try (RevWalk walk = new RevWalk( repo );
+				org.eclipse.jgit.treewalk.TreeWalk changes = new org.eclipse.jgit.treewalk.TreeWalk( repo ))
+		{
+			changes.addTree( walk.parseCommit( from ).getTree() );
+			changes.addTree( walk.parseCommit( to ).getTree() );
+			changes.setRecursive( true );
+			changes.setFilter( worldChanges() );
+			return !changes.next();
+		}
+	}
+
+	/** Diferencias que son mundo: todas menos el fichero de hosting. */
+	private static org.eclipse.jgit.treewalk.filter.TreeFilter worldChanges()
+	{
+		return org.eclipse.jgit.treewalk.filter.AndTreeFilter.create( org.eclipse.jgit.treewalk.filter.TreeFilter.ANY_DIFF,
+				org.eclipse.jgit.treewalk.filter.PathFilter.create( HostLock.LOCK_FILE_PATH ).negate() );
 	}
 
 	/**

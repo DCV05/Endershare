@@ -145,6 +145,8 @@ class HostLockTest
 	void aSilentHostIsStaleAfterTheWindowAndTakenOverAutomatically()
 	{
 		placeLock( "OtherHost", ADDRESS );
+		hostAnswers = true;
+		assertTrue( HostLock.readStatus( REPO ).reachable() );
 		hostAnswers = false;
 		HostLock.setTakeoverSecondsForTests( 0 );
 
@@ -154,6 +156,20 @@ class HostLockTest
 		HostLock.AcquireResult result = HostLock.acquire( REPO );
 		assertTrue( result.acquired(), result.message() );
 		assertTrue( result.message().contains( "OtherHost" ) );
+	}
+
+	/** Quien juega por VPN con el router cerrado: nadie lo alcanza desde fuera, y no por eso esta caido. */
+	@Test
+	void aHostThatNeverAnsweredIsNotTakenOverWithoutAsking()
+	{
+		placeLock( "OtherHost", ADDRESS );
+		hostAnswers = false;
+		HostLock.setTakeoverSecondsForTests( 0 );
+
+		assertFalse( HostLock.readStatus( REPO ).stale() );
+		HostLock.AcquireResult refused = HostLock.acquire( REPO );
+		assertFalse( refused.acquired() );
+		assertTrue( refused.canTakeOver() );
 	}
 
 	@Test

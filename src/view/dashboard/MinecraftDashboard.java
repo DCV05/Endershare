@@ -436,6 +436,7 @@ public final class MinecraftDashboard extends JPanel
 	// Conexion y canal en vivo (endershare-link, por el puerto del juego)
 	private final JLabel networkHost = Ui.text( "" );
 	private final JLabel networkAddress = Ui.text( "" );
+	private final JLabel networkLocalAddress = Ui.text( "—" );
 	private final JLabel networkPort = Ui.text( "" );
 	private final JLabel networkNameValue = Ui.text( "" );
 	private final UiButton scanButton = new UiButton( "", ButtonKind.SECONDARY );
@@ -704,6 +705,12 @@ public final class MinecraftDashboard extends JPanel
 			publicUrlValue.setText( tr( "Waiting for playit.gg: approve it in the browser or start the world." ) );
 	}
 
+	/** Por donde entra quien esta en la misma casa o VPN: la publica no les sirve si el router esta cerrado. */
+	public void showLocalAddress( String address )
+	{
+		networkLocalAddress.setText( valueOr( address, "—" ) );
+	}
+
 	public void showAutoSave( int seconds )
 	{
 		if( !settingsDirty )
@@ -917,9 +924,11 @@ public final class MinecraftDashboard extends JPanel
 		scanButton.addActionListener( event -> actions.refreshNetwork() );
 		bind( () -> scanButton.setText( tr( "Check now" ) ) );
 		networkAddress.setFont( DashboardTheme.mono( BODY ) );
+		networkLocalAddress.setFont( DashboardTheme.mono( BODY ) );
 		JPanel connection = Ui.block( fixedLabel( () -> tr( "Who has it open" ) ), scanButton,
 				Ui.row( fixedLabel( () -> tr( "Host" ) ), networkHost ),
 				Ui.row( fixedLabel( () -> tr( "Address" ) ), networkAddress ),
+				Ui.row( fixedLabel( () -> tr( "On your network or VPN" ) ), networkLocalAddress ),
 				Ui.row( fixedLabel( () -> tr( "Port" ) ), networkPort ),
 				Ui.row( fixedLabel( () -> tr( "Network name" ) ), networkNameValue ) );
 
@@ -1483,7 +1492,8 @@ public final class MinecraftDashboard extends JPanel
 
 	private boolean canPull()
 	{
-		return worldIdle() && state.githubAuthenticated() && state.repositoryLinked();
+		// Con la copia fallida lo ultimo jugado solo esta aqui: primero se sube
+		return worldIdle() && state.githubAuthenticated() && state.repositoryLinked() && !state.backupFailed();
 	}
 
 	private void updateActionAvailability()

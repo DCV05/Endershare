@@ -171,7 +171,9 @@ class TwoPeerFlowTest
 
 		Path hostData = Files.createDirectories( temporaryDirectory.resolve( "data-host" ) );
 		actAs( "hostA", hostData );
-		HostLock.setPingerForTests( address -> new app.ServerPing.Result( true, 0, 4, "1.21.7" ) );
+		java.util.concurrent.atomic.AtomicBoolean alive = new java.util.concurrent.atomic.AtomicBoolean( true );
+		HostLock.setPingerForTests( address -> alive.get() ? new app.ServerPing.Result( true, 0, 4, "1.21.7" )
+				: app.ServerPing.Result.unreachable() );
 		HostLock.publishDetails( new HostLock.HostDetails( "farm.craft.ply.gg:25565", -1, -1, "1.21.7" ) );
 		assertTrue( HostLock.acquire( worldRepo ).acquired() );
 
@@ -179,7 +181,8 @@ class TwoPeerFlowTest
 		// solo es "no contesta", y no se releva a nadie sin que lo pida la persona
 		Path guestData = Files.createDirectories( temporaryDirectory.resolve( "data-guest" ) );
 		actAs( "guestB", guestData );
-		HostLock.setPingerForTests( address -> app.ServerPing.Result.unreachable() );
+		assertTrue( HostLock.readStatus( worldRepo ).reachable() );
+		alive.set( false );
 		HostLock.AcquireResult refused = HostLock.acquire( worldRepo );
 		assertFalse( refused.acquired() );
 		assertTrue( refused.blockedByPeer() );

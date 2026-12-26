@@ -235,6 +235,65 @@ class SyncStateTest
 		assertEquals( GitUtils.SyncState.UP_TO_DATE, GitUtils.syncState( shallowGuest ) );
 	}
 
+	// ---- El fichero de hosting no es mundo ---------------------------------
+
+	/** Cmd+Q o un corte: partida sin copiar aqui, y en GitHub solo los commits de abrir y liberar. */
+	@Test
+	void anUncopiedSessionSurvivesTheNextStart() throws Exception
+	{
+		hostingCommit( "world is open" );
+		hostingCommit( "world is free" );
+		Files.writeString( hostWorld.resolve( "r.0.0.mca" ), "la partida de esta tarde" );
+
+		GitUtils.AlignmentResult alignment = GitUtils.alignWithRemote( hostWorld );
+
+		assertTrue( alignment.ready(), alignment.message() );
+		assertEquals( "", alignment.snapshotBranch() );
+		assertEquals( "la partida de esta tarde", Files.readString( hostWorld.resolve( "r.0.0.mca" ) ) );
+		assertEquals( "world is free", Files.readString( hostWorld.resolve( HostLock.LOCK_FILE_PATH ) ) );
+		assertCopyReachesGitHub( "la partida de esta tarde" );
+	}
+
+	/** Una copia que se quedo a medias: commits hechos aqui que GitHub nunca acepto. */
+	@Test
+	void aCopyThatNeverLeftSurvivesTheHostingCommits() throws Exception
+	{
+		commitWorld( hostWorld, "r.0.0.mca", "copia rechazada" );
+		hostingCommit( "world is open" );
+		Files.writeString( hostWorld.resolve( "level.dat" ), "y algo mas sin guardar" );
+
+		assertEquals( GitUtils.SyncState.AHEAD, GitUtils.syncState( hostWorld ) );
+		assertEquals( "copia rechazada", Files.readString( hostWorld.resolve( "r.0.0.mca" ) ) );
+		assertEquals( "y algo mas sin guardar", Files.readString( hostWorld.resolve( "level.dat" ) ) );
+		assertCopyReachesGitHub( "copia rechazada" );
+	}
+
+	@Test
+	void lastCopyIsTheWorldAndNotTheMomentSomeoneOpenedIt() throws Exception
+	{
+		java.time.Instant copied = GitUtils.lastConfirmedCopy( hostWorld );
+		Thread.sleep( 1100 );
+		hostingCommit( "world is open" );
+		GitUtils.syncState( hostWorld );
+		assertEquals( copied, GitUtils.lastConfirmedCopy( hostWorld ) );
+	}
+
+	/** Lo que hace GitHub al abrir o liberar un mundo: un commit con solo ese fichero. */
+	private void hostingCommit( String content ) throws Exception
+	{
+		Path github = worldClonedFromRemote( "github-" + System.nanoTime() );
+		commitWorld( github, HostLock.LOCK_FILE_PATH, content );
+		push( github );
+	}
+
+	private void assertCopyReachesGitHub( String expected ) throws Exception
+	{
+		GitUtils.BackupPushResult backup = GitUtils.commitAndPush( hostWorld, false, true );
+		assertTrue( backup.success(), backup.message() );
+		Path seenByOthers = worldClonedFromRemote( "seen-" + System.nanoTime() );
+		assertEquals( expected, Files.readString( seenByOthers.resolve( "r.0.0.mca" ) ) );
+	}
+
 	// ---- Utilidades --------------------------------------------------------
 
 	/** Igual que worldClonedFromRemote, pero como clona de verdad la aplicación. */

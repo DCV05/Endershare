@@ -259,7 +259,6 @@
 	"It could not be saved.": "No se ha podido guardar.",
 	"The first copy is made when nobody has it open.": "La primera copia se hace cuando no lo tiene abierto nadie.",
 	"Making the first private copy on GitHub.": "Haciendo la primera copia privada en GitHub.",
-	"This world now has its private copy on GitHub.": "Este mundo ya tiene su copia privada en GitHub.",
 	"The copy on GitHub failed: {0} The world is safe on this computer.": "Ha fallado la copia en GitHub: {0} El mundo está a salvo en este ordenador.",
 	"The first copy is still uploading": "La primera copia aún se está subiendo",
 	"Wait for it to finish before closing.": "Espera a que termine antes de cerrar.",
@@ -471,5 +470,9 @@
 	"Join a friend's world": "Unirte al mundo de un amigo",
 	"Ask them to invite {0}. The invitation appears here.": "Pídele que invite a {0}. La invitación sale aquí.",
 	"Sign in to GitHub and their invitation appears here.": "Entra en GitHub y su invitación sale aquí.",
-	"Copied": "Copiado"
+	"Copied": "Copiado",
+	"The world is copied to GitHub.": "El mundo está copiado en GitHub.",
+	"The world is starting": "El mundo está arrancando",
+	"On your network or VPN": "Por tu red o VPN",
+	"Someone has played since your last copy, so nothing was changed. If you download theirs, yours is kept aside.": "Alguien ha jugado después de tu última copia, así que no se ha tocado nada. Si descargas la suya, la tuya se guarda aparte."
 }
