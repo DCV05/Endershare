@@ -153,4 +153,23 @@ class GitUtilsAutoSaveTest
 		assertTrue( result.await( 10, TimeUnit.SECONDS ) );
 		assertTrue( flushed[0] );
 	}
+
+	@Test
+	void changingTheIntervalKeepsTheRestOfTheFile() throws Exception
+	{
+		// Abrir el fichero para escribir antes de leerlo lo vaciaba, y con el se
+		// perdia el nombre de la red: de un dia para otro nadie se encontraba
+		int before = GitUtils.autoSaveSecondsInterval;
+		try
+		{
+			ForgeUtils.setNetworkNameChecked( "friends-vpn" );
+			GitUtils.setAutoSaveInterval( 30 * 60 );
+			assertTrue( "friends-vpn".equals( ForgeUtils.getNetworkName() ) );
+			assertTrue( GitUtils.getSavedAutoSaveInteval() == 30 * 60 );
+		}
+		finally
+		{
+			GitUtils.autoSaveSecondsInterval = before;
+		}
+	}
 }

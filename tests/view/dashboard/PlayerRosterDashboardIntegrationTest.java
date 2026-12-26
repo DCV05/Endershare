@@ -48,17 +48,16 @@ class PlayerRosterDashboardIntegrationTest
 
 	private static MinecraftDashboard.State stateFrom( PlayerPresenceTracker.Snapshot snapshot )
 	{
-		return new MinecraftDashboard.State( true, MinecraftDashboard.Phase.ONLINE, "Forge is accepting players",
-				"test", "/tmp/test", "LOCAL PROCESS", "25565", "1G", "test-network",
-				"FORGE / JAVA 21", snapshot.players(), snapshot.onlineCount(), snapshot.maxPlayers(),
-				true, true, true, "player", "player/test", "UP TO DATE", "JUST NOW", "", List.of() );
+		return new MinecraftDashboard.State( true, MinecraftDashboard.Phase.ONLINE, "Players can come in.", "test", "/tmp/test", null,
+				"192.168.1.5", "25565", "1G", "test-network", "Forge", snapshot.players(), snapshot.onlineCount(), snapshot.maxPlayers(),
+				true, true, "player", "player/test", "UP TO DATE", null, "", List.of() );
 	}
 
 	private static String rosterText( Component root )
 	{
 		List<JTextArea> areas = new ArrayList<>();
 		collect( root, areas );
-		return areas.stream().map( JTextArea::getText ).filter( text -> text.contains( "TestPlayer" ) || text.contains( "No players" ) )
+		return areas.stream().map( JTextArea::getText ).filter( text -> text.contains( "TestPlayer" ) || text.contains( "Nobody is inside" ) )
 				.findFirst().orElse( "" );
 	}
 

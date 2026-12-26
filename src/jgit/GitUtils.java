@@ -1,5 +1,7 @@
 package jgit;
 
+import static app.Texts.tr;
+
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -25,7 +27,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import javax.swing.JOptionPane;
+import view.components.Dialogs;
 
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.PullResult;
@@ -127,13 +129,13 @@ public final class GitUtils
 		/** Repositorio recien creado en la cuenta del usuario. */
 		static GitHubRepositoryResult created( String cloneUrl, int statusCode )
 		{
-			return new GitHubRepositoryResult( true, cloneUrl, statusCode, "Repository created.", false );
+			return new GitHubRepositoryResult( true, cloneUrl, statusCode, tr( "Repository created." ), false );
 		}
 
 		/** El repositorio ya estaba en GitHub y se reutiliza tal cual. */
 		static GitHubRepositoryResult existingLinked( String cloneUrl, int statusCode )
 		{
-			return new GitHubRepositoryResult( true, cloneUrl, statusCode, "The existing repository will be linked.", true );
+			return new GitHubRepositoryResult( true, cloneUrl, statusCode, tr( "The existing repository will be linked." ), true );
 		}
 
 		/** Fallo antes de hablar con GitHub: no hay codigo de estado que dar. */
@@ -220,17 +222,17 @@ public final class GitUtils
 		{
 			if( repoDirectory == null || !Files.isDirectory( repoDirectory ) )
 			{
-				result = PrivateBackupSetupResult.failure( "The selected server folder is not accessible." );
+				result = PrivateBackupSetupResult.failure( tr( "The selected server folder is not accessible." ) );
 				break;
 			}
 			if( repoName == null || repoName.isBlank() )
 			{
-				result = PrivateBackupSetupResult.failure( "The server needs a valid repository name." );
+				result = PrivateBackupSetupResult.failure( tr( "The server needs a valid repository name." ) );
 				break;
 			}
 			if( !ensureBackupIgnoreFile( repoDirectory ) )
 			{
-				result = PrivateBackupSetupResult.failure( "The backup exclusion file could not be prepared." );
+				result = PrivateBackupSetupResult.failure( tr( "The backup exclusion file could not be prepared." ) );
 				break;
 			}
 
@@ -241,7 +243,7 @@ public final class GitUtils
 			}
 			catch( Exception invalidSession )
 			{
-				result = PrivateBackupSetupResult.failure( "Sign into GitHub again before protecting this world." );
+				result = PrivateBackupSetupResult.failure( tr( "Sign into GitHub again before protecting this world." ) );
 				break;
 			}
 
@@ -249,7 +251,7 @@ public final class GitUtils
 			{
 				if( !setLocalIdentity( repoDirectory ) )
 				{
-					result = PrivateBackupSetupResult.alreadyLinkedFailure( "The repository identity could not be configured." );
+					result = PrivateBackupSetupResult.alreadyLinkedFailure( tr( "The repository identity could not be configured." ) );
 					break;
 				}
 				// Sin autoridad de host, alinear ANTES de respaldar: el backup de una
@@ -273,7 +275,7 @@ public final class GitUtils
 				if( !protectMachineLocalFiles( repoDirectory ) )
 				{
 					result = PrivateBackupSetupResult.alreadyLinkedFailure(
-							"Local-only files could not be protected before the backup." );
+							tr( "Local-only files could not be protected before the backup." ) );
 					break;
 				}
 				BackupPushResult backup = commitAndPush( repoDirectory, false, hostAuthority );
@@ -285,7 +287,7 @@ public final class GitUtils
 				// Cero lotes no es un fallo: significa que GitHub ya tenia exactamente
 				// lo que hay en disco
 				String confirmation = backup.committedBatches() == 0
-						? "Private GitHub backup is linked and remote state was confirmed."
+						? tr( "Private GitHub backup is linked and remote state was confirmed." )
 						: backup.message();
 				result = PrivateBackupSetupResult.alreadyLinked( confirmation );
 				break;
@@ -311,7 +313,7 @@ public final class GitUtils
 			if( !createRepoIfNotExistsInPath( repoDirectory ) )
 			{
 				result = PrivateBackupSetupResult.setupFailure( remote.existing(),
-						"The local Git repository could not be initialized." );
+						tr( "The local Git repository could not be initialized." ) );
 				break;
 			}
 
@@ -319,20 +321,20 @@ public final class GitUtils
 			if( !initialBackup.success() )
 			{
 				String reason = remote.existing()
-						? "The existing repository could not accept the next backup batch. " + initialBackup.message()
-						: "GitHub did not accept the next initial backup batch. " + initialBackup.message();
+						? tr( "GitHub did not accept the copy. {0}", initialBackup.message() )
+						: tr( "GitHub did not accept the copy. {0}", initialBackup.message() );
 				result = PrivateBackupSetupResult.setupFailure( remote.existing(), reason );
 				break;
 			}
 			if( !protectMachineLocalFiles( repoDirectory ) )
 			{
 				result = PrivateBackupSetupResult.setupFailure( remote.existing(),
-						"The world was pushed, but local-only files could not be protected." );
+						tr( "The world was pushed, but local-only files could not be protected." ) );
 				break;
 			}
 
-			String linkNote = remote.existing() ? "Existing private repository linked. " : "Private repository created. ";
-			result = PrivateBackupSetupResult.created( remote.existing(), linkNote + initialBackup.message() );
+			String linkNote = remote.existing() ? tr( "Linked to the repository that already existed." ) : tr( "Private repository created." );
+			result = PrivateBackupSetupResult.created( remote.existing(), linkNote + " " + initialBackup.message() );
 		} while( false );
 		return result;
 	}
@@ -686,7 +688,7 @@ public final class GitUtils
 			}
 			catch( Exception invalidSession )
 			{
-				result = new BackupPushResult( false, 0, "Sign into GitHub again before retrying." );
+				result = new BackupPushResult( false, 0, tr( "Sign into GitHub again before retrying." ) );
 				break;
 			}
 
@@ -694,12 +696,12 @@ public final class GitUtils
 			{
 				if( cloneUrl == null || cloneUrl.isBlank() )
 				{
-					result = new BackupPushResult( false, 0, "GitHub did not provide a repository URL." );
+					result = new BackupPushResult( false, 0, tr( "GitHub did not provide a repository URL." ) );
 					break;
 				}
 				if( !setLocalIdentity( git, userdata ) )
 				{
-					result = new BackupPushResult( false, 0, "The local Git identity could not be configured." );
+					result = new BackupPushResult( false, 0, tr( "The local Git identity could not be configured." ) );
 					break;
 				}
 
@@ -711,7 +713,7 @@ public final class GitUtils
 			catch( Exception linkFailure )
 			{
 				app.Log.event( "GIT_BACKUP", "No se pudo enlazar " + repoDirectory + " con GitHub", linkFailure );
-				result = new BackupPushResult( false, 0, "The local repository could not be linked to GitHub." );
+				result = new BackupPushResult( false, 0, tr( "The local repository could not be linked to GitHub." ) );
 				break;
 			}
 
@@ -878,7 +880,7 @@ public final class GitUtils
 			}
 			catch( Exception serializationFailure )
 			{
-				result = GitHubRepositoryResult.failure( "The repository request could not be created." );
+				result = GitHubRepositoryResult.failure( tr( "The repository request could not be created." ) );
 				break;
 			}
 
@@ -900,7 +902,7 @@ public final class GitUtils
 			}
 			catch( Exception requestFailure )
 			{
-				result = GitHubRepositoryResult.failure( "GitHub could not be reached. Check the connection and try again." );
+				result = GitHubRepositoryResult.failure( tr( "GitHub could not be reached. Check the connection and try again." ) );
 				break;
 			}
 
@@ -962,7 +964,7 @@ public final class GitUtils
 			}
 			catch( Exception requestFailure )
 			{
-				result = GitHubRepositoryResult.existingFailure( "The existing repository could not be checked." );
+				result = GitHubRepositoryResult.existingFailure( tr( "The existing repository could not be checked." ) );
 			}
 		} while( false );
 		return result;
@@ -984,7 +986,7 @@ public final class GitUtils
 		}
 		catch( Exception invalidBody )
 		{
-			String message = "GitHub returned an invalid repository response.";
+			String message = tr( "GitHub returned an invalid repository response." );
 			result = existing
 					? GitHubRepositoryResult.existingFailure( statusCode, message )
 					: GitHubRepositoryResult.failure( statusCode, message );
@@ -995,12 +997,12 @@ public final class GitUtils
 	/** Prefiere el motivo que da GitHub; si el cuerpo no es su JSON de error, queda el código. */
 	private static String githubErrorMessage( HttpResponse<String> response )
 	{
-		String result = "GitHub error " + response.statusCode() + ".";
+		String result = tr( "GitHub error {0}.", response.statusCode() );
 		try
 		{
 			String message = JSON_MAPPER.readTree( response.body() ).path( "message" ).asText();
 			if( !message.isBlank() )
-				result = "GitHub error " + response.statusCode() + ": " + message;
+				result = tr( "GitHub error {0}: {1}", response.statusCode(), message );
 		}
 		catch( Exception unreadableBody )
 		{
@@ -1045,12 +1047,14 @@ public final class GitUtils
 		try
 		{
 			Map<String, String> userData = TokenStore.getSavedUserData();
-			String repo = MainFrame.getServerName();
-			result = inviteHostingUser( userData.get( "token" ), userData.get( "nickname" ), repo, username );
+			// El repositorio real del mundo: con «mi cuenta / nombre de la carpeta» la
+			// invitacion fallaba en cuanto el mundo era de otro o la carpeta tenia otro nombre
+			String[] repository = remoteRepoFullName( MainFrame.serverOpenedDirectory.toPath() ).split( "/", 2 );
+			result = inviteHostingUser( userData.get( "token" ), repository[0], repository[1], username );
 		}
 		catch( Exception invalidSession )
 		{
-			JOptionPane.showMessageDialog( null, "Something went wrong, try again.", "Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Something went wrong, try again." ) );
 			result = false;
 		}
 		return result;
@@ -1083,7 +1087,7 @@ public final class GitUtils
 			}
 			catch( Exception requestFailure )
 			{
-				JOptionPane.showMessageDialog( null, "Something went wrong, try again.", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "Something went wrong, try again." ) );
 				result = false;
 				break;
 			}
@@ -1122,7 +1126,7 @@ public final class GitUtils
 			}
 			catch( Exception requestFailure )
 			{
-				JOptionPane.showMessageDialog( null, "Something went wrong, try again.", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "Something went wrong, try again." ) );
 				result = null;
 				break;
 			}
@@ -1149,7 +1153,7 @@ public final class GitUtils
 		return result;
 	}
 
-	public static boolean acceptInvitationById( int id )
+	public static boolean acceptInvitationById( long id )
 	{
 		boolean result;
 		do
@@ -1200,7 +1204,7 @@ public final class GitUtils
 			}
 			catch( Exception invalidSession )
 			{
-				JOptionPane.showMessageDialog( null, "Session invalid, consider sign in again.", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "The GitHub session has expired. Sign in again." ) );
 				break;
 			}
 
@@ -1237,7 +1241,7 @@ public final class GitUtils
 			catch( IOException writeFailure )
 			{
 				app.Log.event( "GIT_BACKUP", "No se pudo guardar la lista de repos unidos en " + joinedRepos, writeFailure );
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible " + joinedRepos, "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", joinedRepos ) );
 			}
 		} while( false );
 	}
@@ -1266,11 +1270,11 @@ public final class GitUtils
 			}
 			catch( IOException readFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible " + joinedRepos, "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", joinedRepos ) );
 			}
 			catch( Exception invalidSession )
 			{
-				JOptionPane.showMessageDialog( null, "Session invalid, consider sign in again.", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "The GitHub session has expired. Sign in again." ) );
 			}
 		} while( false );
 		return result;
@@ -1307,7 +1311,7 @@ public final class GitUtils
 			}
 			catch( Exception invalidSession )
 			{
-				JOptionPane.showMessageDialog( null, "Session invalid, consider sign in again.", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "The GitHub session has expired. Sign in again." ) );
 				result = false;
 				break;
 			}
@@ -1327,7 +1331,7 @@ public final class GitUtils
 					.setTimeout( CLONE_TIMEOUT_SECONDS )
 					// Clonar un mundo son minutos y muchos megas: sin barra, el
 					// usuario no sabe si esta pasando algo o se ha colgado
-					.setProgressMonitor( app.TransferProgress.monitorFor( "Downloading world" ) )
+					.setProgressMonitor( app.TransferProgress.monitorFor( tr( "Downloading world" ) ) )
 					.call())
 			{
 				if( !setLocalIdentity( git, userdata ) )
@@ -1352,8 +1356,7 @@ public final class GitUtils
 			catch( Exception cloneFailure )
 			{
 				app.Log.event( "GIT_BACKUP", "No se pudo clonar " + cloneUrl + " en " + clonePath, cloneFailure );
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible " + clonePath + " or git error occurred.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "The world could not be downloaded" ), tr( "GitHub cut the download or {0} cannot be written. Try again.", clonePath ) );
 				result = false;
 			}
 		} while( false );
@@ -1409,11 +1412,11 @@ public final class GitUtils
 	{
 		if( repoDirectory == null || !Files.isDirectory( repoDirectory ) )
 		{
-			return new BackupPushResult( false, 0, "The selected server folder is not accessible." );
+			return new BackupPushResult( false, 0, tr( "The selected server folder is not accessible." ) );
 		}
 		if( !ensureBackupIgnoreFile( repoDirectory ) )
 		{
-			return new BackupPushResult( false, 0, "The backup exclusion file could not be updated." );
+			return new BackupPushResult( false, 0, tr( "The backup exclusion file could not be updated." ) );
 		}
 		Map<String, String> userdata;
 		try
@@ -1422,7 +1425,7 @@ public final class GitUtils
 		}
 		catch( Exception invalidSession )
 		{
-			return new BackupPushResult( false, 0, "The GitHub session is invalid. Sign in again and retry." );
+			return new BackupPushResult( false, 0, tr( "The GitHub session is invalid. Sign in again and retry." ) );
 		}
 
 		UsernamePasswordCredentialsProvider credentials = new UsernamePasswordCredentialsProvider( userdata.get( "nickname" ),
@@ -1437,8 +1440,7 @@ public final class GitUtils
 		{
 			app.Log.event( "GIT_BACKUP", "Respaldo detenido: la copia de " + repoDirectory + " diverge de GitHub" );
 			return new BackupPushResult( false, 0,
-					"This copy of the world and the one on GitHub have grown apart, so nothing was committed."
-							+ " Your world is safe on this machine: it will be saved aside and the confirmed world downloaded." );
+					tr( "This copy of the world and the one on GitHub have grown apart, so nothing was copied. Yours is safe on this computer." ) );
 		}
 		// Ir por DETRAS sin ser el host activo es la antesala del mismo problema:
 		// commitear aqui crea la divergencia y el rescate del push resolveria los
@@ -1449,15 +1451,14 @@ public final class GitUtils
 			app.Log.event( "GIT_BACKUP",
 					"Respaldo detenido: " + repoDirectory + " va por detras de GitHub y esta maquina no es el host activo" );
 			return new BackupPushResult( false, 0,
-					"GitHub has a newer confirmed world than this copy, so nothing was committed."
-							+ " Align this world with GitHub first: the confirmed world is downloaded and local changes are saved aside, never deleted." );
+					tr( "GitHub has a newer world than this copy, so nothing was copied. Download the latest copy first; your changes are kept aside." ) );
 		}
 
 		try (Git git = Git.open( repoDirectory.toFile() ))
 		{
 			if( !setLocalIdentity( git, userdata ) )
 			{
-				return new BackupPushResult( false, 0, "The local Git identity could not be configured." );
+				return new BackupPushResult( false, 0, tr( "The local Git identity could not be configured." ) );
 			}
 
 			Status status = git.status().call();
@@ -1476,7 +1477,7 @@ public final class GitUtils
 			Set<String> changedPaths = backupPaths( status );
 			if( changedPaths.isEmpty() )
 			{
-				return new BackupPushResult( true, 0, "GitHub already has the latest confirmed world state." );
+				return new BackupPushResult( true, 0, tr( "GitHub already has the latest confirmed world state." ) );
 			}
 
 			// El preflight recorre el disco entero (stat de cada fichero del mundo):
@@ -1547,16 +1548,12 @@ public final class GitUtils
 				if( !pushed.success() )
 				{
 					return new BackupPushResult( false, committedBatches,
-							"Backup batch " + (index + 1) + "/" + batches.size() + " remains local. " + pushed.message() );
+							tr( "Part {0} of {1} did not get to GitHub. {2}", index + 1, batches.size(), pushed.message() ) );
 				}
 			}
 
-			String largeFileNote = preflight.largeFiles().isEmpty()
-					? ""
-					: " GitHub accepted " + preflight.largeFiles().size() + " file(s) above its 50 MiB warning threshold.";
 			return new BackupPushResult( true, committedBatches,
-					"GitHub confirmed " + committedBatches + " backup batch(es); the protected server tree now totals "
-							+ GitBackupPreflight.humanSize( preflight.totalBytes() ) + "." + largeFileNote );
+					tr( "World copied to GitHub ({0})", GitBackupPreflight.humanSize( preflight.totalBytes() ) ) );
 		}
 		catch( Exception backupFailure )
 		{
@@ -1564,7 +1561,7 @@ public final class GitUtils
 			String detail = backupFailure.getMessage() == null
 					? backupFailure.getClass().getSimpleName()
 					: backupFailure.getMessage();
-			return new BackupPushResult( false, 0, "Git could not finish the backup: " + detail );
+			return new BackupPushResult( false, 0, tr( "The copy could not be finished: {0}", detail ) );
 		}
 	}
 
@@ -1673,13 +1670,12 @@ public final class GitUtils
 	{
 		String plain = switch( status )
 		{
-			case UNCOMMITTED_CHANGES -> "Some files in the server folder kept changing and could not be saved before syncing."
-					+ " Your world is safe on this machine: stop the server if it is running and press PULL WORLD, then retry the backup.";
-			case CONFLICTS, STOPPED -> "Your world and the one on GitHub changed the same files."
-					+ " Your world is safe on this machine: press PULL WORLD to bring the confirmed world and retry the backup.";
-			case FAILED -> "The automatic sync with GitHub could not be completed."
-					+ " Your world is safe on this machine: press PULL WORLD and retry the backup.";
-			default -> "The automatic sync with GitHub did not finish. Your world is safe on this machine; press PULL WORLD and retry.";
+			case UNCOMMITTED_CHANGES ->
+				tr( "Some files kept changing while they were being copied. Your world is safe on this machine: stop it, download the latest copy and try again." );
+			case CONFLICTS, STOPPED ->
+				tr( "Your world and the one on GitHub changed the same files. Your world is safe on this machine: download the latest copy and try again." );
+			default ->
+				tr( "The copy did not finish. Your world is safe on this machine: download the latest copy and try again." );
 		};
 		return plain + " (" + status + ")";
 	}
@@ -1708,7 +1704,7 @@ public final class GitUtils
 			{
 				Path file = workTree.resolve( relative );
 				if( Files.isRegularFile( file ) && Files.size( file ) > GitBackupPreflight.MAX_GITHUB_FILE_BYTES )
-					return "The world changed during the backup and " + relative + " is over 100 MiB, so it cannot be committed.";
+					return tr( "{0} is over 100 MiB and GitHub does not take it.", relative );
 			}
 			catch( IOException sizeFailure )
 			{
@@ -1737,7 +1733,7 @@ public final class GitUtils
 		Iterable<PushResult> pushResults = git.push()
 				.setCredentialsProvider( credentials )
 				.setTimeout( REMOTE_GIT_TIMEOUT_SECONDS )
-				.setProgressMonitor( app.TransferProgress.monitorFor( "Backing up world" ) )
+				.setProgressMonitor( app.TransferProgress.monitorFor( tr( "Backing up world" ) ) )
 				.call();
 		boolean updateFound = false;
 		for( PushResult pushResult : pushResults )
@@ -1751,7 +1747,7 @@ public final class GitUtils
 					app.Log.event( "GIT_BACKUP",
 							"Git push rejected for " + update.getRemoteName() + ": " + status + " " + update.getMessage() );
 					String detail = update.getMessage() == null ? "" : " (" + update.getMessage() + ")";
-					return new PushCheckResult( false, "GitHub rejected " + update.getRemoteName() + ": " + status + detail + ".",
+					return new PushCheckResult( false, tr( "GitHub did not accept the copy: {0}", status + detail ),
 							status == RemoteRefUpdate.Status.REJECTED_NONFASTFORWARD );
 				}
 			}
@@ -1759,7 +1755,7 @@ public final class GitUtils
 		// Sin ninguna referencia actualizada no hay confirmacion que valga: se trata
 		// como fallo para no dar por salvado un mundo que nadie recibio
 		return new PushCheckResult( updateFound,
-				updateFound ? "GitHub accepted the push." : "Git did not report a remote branch update.", false );
+				updateFound ? tr( "GitHub accepted the push." ) : tr( "Git did not report a remote branch update." ), false );
 	}
 
 	/** Todo lo que Git ve distinto, menos lo que el preflight considera de runtime. */
@@ -1819,32 +1815,56 @@ public final class GitUtils
 			if( !(Files.exists( networkNamePath )) )
 				break;
 
+			// Leer entero ANTES de abrir para escribir: abrir el fichero de salida lo
+			// vacia, y con el se iba el nombre de la red que vive en el mismo sitio
 			Properties props = new Properties();
-			try (FileInputStream in = new FileInputStream( networkNamePath.toFile() );
-					FileOutputStream out = new FileOutputStream( networkNamePath.toFile() ))
+			try (FileInputStream in = new FileInputStream( networkNamePath.toFile() ))
 			{
 				props.load( in );
-
-				int savedSeconds = -1;
-				if( props.containsKey( "autoSaveInterval" ) )
-					savedSeconds = Integer.parseInt( props.getProperty( "autoSaveInterval" ) );
-				// Sin cambio real no se reescribe el fichero ni se toca el campo vivo
-				if( savedSeconds == seconds )
-					break;
-
-				props.setProperty( "autoSaveInterval", Integer.toString( seconds ) );
-				props.store( out, "Updated seconds interval" );
 			}
-			catch( IOException writeFailure )
+			catch( IOException readFailure )
 			{
-				app.Log.event( "GIT_BACKUP", "No se pudo guardar el intervalo de autosave en " + networkNamePath, writeFailure );
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible " + networkNamePath, "Error",
-						JOptionPane.ERROR_MESSAGE );
+				app.Log.event( "GIT_BACKUP", "No se pudo leer " + networkNamePath + " antes de guardar el autosave", readFailure );
+				Dialogs.error( tr( "A file could not be read or written: {0}", networkNamePath ) );
+				break;
+			}
+
+			String wanted = Integer.toString( seconds );
+			if( !wanted.equals( props.getProperty( "autoSaveInterval" ) ) )
+			{
+				props.setProperty( "autoSaveInterval", wanted );
+				try (FileOutputStream out = new FileOutputStream( networkNamePath.toFile() ))
+				{
+					props.store( out, "Updated seconds interval" );
+				}
+				catch( IOException writeFailure )
+				{
+					app.Log.event( "GIT_BACKUP", "No se pudo guardar el intervalo de autosave en " + networkNamePath, writeFailure );
+					Dialogs.error( tr( "A file could not be read or written: {0}", networkNamePath ) );
+				}
 			}
 
 			if( autoSaveSecondsInterval != seconds )
 				autoSaveSecondsInterval = seconds;
 		} while( false );
+	}
+
+	/** Fecha de lo ultimo que GitHub tiene de este mundo, o null si no se sabe. Lee la rama remota ya conocida: sin red. */
+	public static java.time.Instant lastConfirmedCopy( Path repoPath )
+	{
+		java.time.Instant result = null;
+		try (Git git = Git.open( repoPath.toFile() );
+				org.eclipse.jgit.revwalk.RevWalk history = new org.eclipse.jgit.revwalk.RevWalk( git.getRepository() ))
+		{
+			var confirmed = git.getRepository().exactRef( "refs/remotes/origin/" + git.getRepository().getBranch() );
+			if( confirmed != null )
+				result = java.time.Instant.ofEpochSecond( history.parseCommit( confirmed.getObjectId() ).getCommitTime() );
+		}
+		catch( IOException unreadable )
+		{
+			// Sin repositorio legible no hay fecha que dar, y la interfaz pone «—»
+		}
+		return result;
 	}
 
 	public static int getSavedAutoSaveInteval()
@@ -1871,8 +1891,7 @@ public final class GitUtils
 			catch( IOException readFailure )
 			{
 				app.Log.event( "GIT_BACKUP", "No se pudo leer el intervalo de autosave de " + networkNamePath, readFailure );
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible " + networkNamePath, "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", networkNamePath ) );
 			}
 
 			// Fallo de lectura: se sigue con el intervalo que ya tuviera en memoria
@@ -1953,8 +1972,8 @@ public final class GitUtils
 			if( MainFrame.window != null )
 			{
 				MainFrame.window.appendDashboardActivity( pushed
-						? "Live world backup confirmed on GitHub"
-						: "Live world backup could not be confirmed; retrying on the next interval" );
+						? tr( "World copied to GitHub while you play" )
+						: tr( "The copy while playing failed. It is tried again later" ) );
 			}
 		}
 	}
@@ -2101,8 +2120,8 @@ public final class GitUtils
 		static AlignmentResult recovered( SyncState state, String snapshotBranch )
 		{
 			String message = snapshotBranch.isEmpty()
-					? "The confirmed world was restored from GitHub."
-					: "Your copy was kept in branch " + snapshotBranch + " and the confirmed world was restored.";
+					? tr( "The confirmed world was restored from GitHub." )
+					: tr( "The latest copy was downloaded. Your changes are kept in {0}.", snapshotBranch );
 			return new AlignmentResult( true, state, snapshotBranch, message );
 		}
 
@@ -2133,7 +2152,7 @@ public final class GitUtils
 		{
 			if( state == SyncState.UP_TO_DATE || state == SyncState.AHEAD )
 			{
-				result = AlignmentResult.ready( state, "This world matches GitHub." );
+				result = AlignmentResult.ready( state, tr( "This world matches GitHub." ) );
 				break;
 			}
 			if( state == SyncState.UNREACHABLE )
@@ -2141,14 +2160,14 @@ public final class GitUtils
 				// Nunca se rescata a ciegas: sin poder comparar, un reset destruiria
 				// el mundo de quien juega por una simple caida de conexion
 				result = AlignmentResult.blocked( state,
-						"GitHub could not be reached, so this world could not be checked." );
+						tr( "GitHub could not be reached, so this world could not be checked." ) );
 				break;
 			}
 			if( state == SyncState.BEHIND && !hasLocalChanges( repoPath ) )
 			{
 				result = pull( repoPath )
-						? AlignmentResult.ready( state, "This world was behind GitHub and has been brought up to date." )
-						: AlignmentResult.blocked( state, "The latest world could not be downloaded from GitHub." );
+						? AlignmentResult.ready( state, tr( "This world was behind GitHub and has been brought up to date." ) )
+						: AlignmentResult.blocked( state, tr( "The latest world could not be downloaded from GitHub." ) );
 				break;
 			}
 
@@ -2156,7 +2175,7 @@ public final class GitUtils
 			if( snapshotBranch == null )
 			{
 				result = AlignmentResult.blocked( state,
-						"This world could not be recovered automatically. Nothing was deleted; your copy is still here." );
+						tr( "This world could not be recovered automatically. Nothing was deleted; your copy is still here." ) );
 				break;
 			}
 			app.Log.event( "GIT_BACKUP", "Copia alineada con GitHub desde " + state
@@ -2284,7 +2303,7 @@ public final class GitUtils
 				PullResult pullResult = git.pull()
 						.setCredentialsProvider( credentials )
 						.setTimeout( REMOTE_GIT_TIMEOUT_SECONDS )
-						.setProgressMonitor( app.TransferProgress.monitorFor( "Pulling world" ) )
+						.setProgressMonitor( app.TransferProgress.monitorFor( tr( "Pulling world" ) ) )
 						.call();
 				result = pullResult.isSuccessful();
 			}

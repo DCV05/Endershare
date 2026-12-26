@@ -39,7 +39,7 @@ class TransferProgressTest
 		assertFalse( published.isEmpty() );
 		TransferProgress.Snapshot last = published.get( published.size() - 1 );
 		assertEquals( "Downloading world", last.title() );
-		assertEquals( "Receiving objects", last.detail() );
+		assertEquals( "receiving", last.detail(), "El paso de git se cuenta en llano" );
 		assertEquals( 100, last.percent() );
 		assertTrue( last.active() );
 

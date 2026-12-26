@@ -54,7 +54,9 @@ From the application menu:
 
 Once a server is opened or created, a dashboard is displayed with the following options:
 
-The desktop interface uses an operations-first layout with persistent pages for **Overview**, **Servers**, **Backups**, **Network**, **Console**, and **Settings**. Server, host-discovery and GitHub states remain visible while background work is running. The visual and state architecture is documented in [`docs/DASHBOARD_UI.md`](docs/DASHBOARD_UI.md).
+The interface opens on **Worlds**, the list of every world you can play or host. Opening one adds its pages to the menu: **Overview**, **Backup**, **Connection**, **Console** and **Settings**.
+
+**Preferences** has the language (Spanish or English) and the colours (light, dark or the same as the computer). Both change on the spot, without restarting.
 
 #### Start / Stop Server
 - Starts the server using the configured settings

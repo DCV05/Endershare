@@ -165,4 +165,21 @@ class ForgeUtilsTest
 				.assertFalse( ForgeUtils.isPresencePollNoise( "[17:03:08] [Server thread/INFO]: Victor joined the game" ) );
 		org.junit.jupiter.api.Assertions.assertFalse( ForgeUtils.isPresencePollNoise( null ) );
 	}
+
+	@Test
+	void newestVersionIsTheHighestNumberNotTheLastWord() throws Exception
+	{
+		Path server = temporaryDirectory.resolve( "two-versions" );
+		Files.createDirectories( server.resolve( "versions/1.9" ) );
+		Files.createDirectories( server.resolve( "versions/1.21.1" ) );
+		assertEquals( "1.21.1", ForgeUtils.getMinecraftVersion( server ) );
+	}
+
+	@Test
+	void aWorldWithoutPortLineUsesTheMinecraftOne() throws Exception
+	{
+		Path server = Files.createDirectories( temporaryDirectory.resolve( "no-port" ) );
+		Files.writeString( server.resolve( "server.properties" ), "max-players=20\n" );
+		assertEquals( 25565, ForgeUtils.getServerPort( server ) );
+	}
 }

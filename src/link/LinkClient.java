@@ -1,5 +1,7 @@
 package link;
 
+import static app.Texts.tr;
+
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
@@ -138,7 +140,7 @@ public final class LinkClient implements WebSocket.Listener
 							line.append( ", " );
 						line.append( peer.path( "nick" ).asText( "?" ) );
 						if( !peer.path( "authed" ).asBoolean( false ) )
-							line.append( " (ro)" );
+							line.append( " " + tr( "(read only)" ) );
 					}
 					listener.onPresence( line.length() == 0 ? "—" : line.toString() );
 				}
@@ -156,7 +158,7 @@ public final class LinkClient implements WebSocket.Listener
 								.append( player.path( "y" ).asInt() ).append( ", " )
 								.append( player.path( "z" ).asInt() ).append( ")" );
 					}
-					listener.onPlayers( count == 0 ? "nadie dentro" : line.toString() );
+					listener.onPlayers( count == 0 ? tr( "Nobody" ) : line.toString() );
 				}
 				case "event" -> listener.onEvent( payload.path( "event" ).asText( "" )
 						+ (payload.hasNonNull( "who" ) ? ": " + payload.path( "who" ).asText() : "") );

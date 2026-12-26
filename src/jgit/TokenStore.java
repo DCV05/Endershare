@@ -1,5 +1,7 @@
 package jgit;
 
+import static app.Texts.tr;
+
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.FileInputStream;
@@ -21,7 +23,7 @@ import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
-import javax.swing.JOptionPane;
+import view.components.Dialogs;
 
 /**
  * Guarda la sesión de GitHub en disco: el perfil en claro y el token cifrado.
@@ -187,15 +189,11 @@ public final class TokenStore
 		try
 		{
 			deleteSessionFiles();
-			JOptionPane.showMessageDialog(
-					null,
-					"Session closed successfully",
-					"Git",
-					JOptionPane.INFORMATION_MESSAGE );
+// Se ve en el menu en cuanto se repinta: un aviso mas solo estorba
 		}
 		catch( IOException noSession )
 		{
-			JOptionPane.showMessageDialog( null, "There is no session open.", "Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "The session could not be closed." ) );
 		}
 	}
 
@@ -338,7 +336,7 @@ public final class TokenStore
 
 	private static Exception invalidSessionException()
 	{
-		return new Exception( "Session closed or invalid, sign in again." );
+		return new Exception( tr( "Session closed or invalid, sign in again." ) );
 	}
 
 	// ---- FASE 3 — Criptografia local del token -----------------------------

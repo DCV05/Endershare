@@ -1,5 +1,7 @@
 package minecraftServerManagement;
 
+import static app.Texts.tr;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -54,7 +56,7 @@ public final class FabricInstaller
 		List<String> loaderVersions = stableVersions( fetchJson( "/v2/versions/loader" ) );
 		if( gameVersions.isEmpty() || loaderVersions.isEmpty() )
 		{
-			throw new IOException( "Fabric returned an empty version catalogue." );
+			throw new IOException( tr( "Fabric returned an empty version catalogue." ) );
 		}
 		return new Catalog( gameVersions, loaderVersions );
 	}
@@ -70,11 +72,11 @@ public final class FabricInstaller
 	{
 		if( destination == null || !Files.isDirectory( destination ) )
 		{
-			throw new IOException( "The selected server folder is not accessible." );
+			throw new IOException( tr( "The selected server folder is not accessible." ) );
 		}
 		if( !isSafeVersion( gameVersion ) || !isSafeVersion( loaderVersion ) )
 		{
-			throw new IOException( "Select a valid Fabric version pair." );
+			throw new IOException( tr( "Select a valid Fabric version pair." ) );
 		}
 
 		String installerVersion = latestStableInstaller();
@@ -93,7 +95,7 @@ public final class FabricInstaller
 		catch( IOException downloadFailure )
 		{
 			Files.deleteIfExists( partial );
-			throw new IOException( "Fabric server could not be downloaded. Check the connection and retry.", downloadFailure );
+			throw new IOException( tr( "Fabric server could not be downloaded. Check the connection and retry." ), downloadFailure );
 		}
 
 		writeDefaultJvmArgs( destination );
@@ -116,7 +118,7 @@ public final class FabricInstaller
 	{
 		List<String> installers = stableVersions( fetchJson( "/v2/versions/installer" ) );
 		if( installers.isEmpty() )
-			throw new IOException( "Fabric returned no stable installer version." );
+			throw new IOException( tr( "Fabric returned no stable installer version." ) );
 		return installers.get( 0 );
 	}
 
@@ -150,7 +152,7 @@ public final class FabricInstaller
 		}
 		catch( IOException requestFailure )
 		{
-			throw new IOException( "Fabric versions could not be loaded. Check the connection and retry.", requestFailure );
+			throw new IOException( tr( "Fabric versions could not be loaded. Check the connection and retry." ), requestFailure );
 		}
 	}
 

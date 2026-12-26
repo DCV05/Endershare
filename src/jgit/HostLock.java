@@ -1,5 +1,7 @@
 package jgit;
 
+import static app.Texts.tr;
+
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -162,7 +164,7 @@ public final class HostLock
 			}
 			catch( Exception invalidSession )
 			{
-				result = new AcquireResult( false, false, false, "Sign into GitHub again before hosting." );
+				result = new AcquireResult( false, false, false, tr( "Sign into GitHub again before hosting." ) );
 				break;
 			}
 
@@ -184,11 +186,11 @@ public final class HostLock
 				{
 					String how;
 					if( !current.locked() )
-						how = "You are now the host of this world.";
+						how = tr( "You are now the host of this world." );
 					else if( current.mine() )
-						how = "Resumed your own hosting session.";
+						how = tr( "Resumed your own hosting session." );
 					else
-						how = "Took over hosting from " + current.hostNickname() + ", whose server was not answering.";
+						how = tr( "You now have the world open instead of {0}, who was not answering.", current.hostNickname() );
 					result = new AcquireResult( true, false, false, how );
 					break;
 				}
@@ -200,11 +202,11 @@ public final class HostLock
 					if( winner.locked() && !winner.mine() )
 						result = new AcquireResult( false, true, !winner.reachable(), refusalMessage( winner ) );
 					else
-						result = new AcquireResult( false, false, false, "The host file changed while claiming it. Try again." );
+						result = new AcquireResult( false, false, false, tr( "The host file changed while claiming it. Try again." ) );
 					break;
 				}
 
-				result = new AcquireResult( false, false, false, "GitHub rejected the host file write (HTTP " + statusCode + ")." );
+				result = new AcquireResult( false, false, false, tr( "GitHub error {0}.", statusCode ) );
 			}
 			catch( Exception arbitrationFailure )
 			{
@@ -212,7 +214,7 @@ public final class HostLock
 				// corrompen el historial, y eso no tiene vuelta atras
 				app.Log.event( "HOST_LOCK", "No se pudo reclamar el hosting de " + repoFullName, arbitrationFailure );
 				result = new AcquireResult( false, false, false,
-						"GitHub could not be reached to check who is hosting. The server was not started to avoid a hosting conflict." );
+						tr( "GitHub could not be reached to check who is hosting. The server was not started to avoid a hosting conflict." ) );
 			}
 		} while( false );
 		return result;
@@ -471,13 +473,13 @@ public final class HostLock
 
 	private static String refusalMessage( Status status )
 	{
-		String since = status.since() == null ? "" : " since " + status.since();
-		String address = status.details() == null || status.details().tunnelAddress() == null
-				? ""
-				: " at " + status.details().tunnelAddress();
-		return status.reachable()
-				? status.hostNickname() + " is hosting this world" + since + address + "."
-				: status.hostNickname() + " is marked as host" + since + ", but the server is not answering" + address + ".";
+		String since = view.components.When.at( status.since() );
+		String address = status.details() == null ? null : status.details().tunnelAddress();
+		if( !status.reachable() )
+			return tr( "{0} has it open since {1}, but the server is not answering.", status.hostNickname(), since );
+		return address == null || address.isBlank()
+				? tr( "{0} has it open since {1}.", status.hostNickname(), since )
+				: tr( "{0} has it open since {1}. You can go in at {2}.", status.hostNickname(), since, address );
 	}
 
 	private static String contentsUrl( String repoFullName )

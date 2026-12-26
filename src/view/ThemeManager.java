@@ -1,26 +1,29 @@
 package view;
 
+import app.UiSettings;
 import view.dashboard.DashboardTheme;
-import javax.swing.*;
-import java.awt.*;
+
+import javax.swing.JComponent;
+import java.util.Locale;
 
 /**
- * Aplica el tema del dashboard a la aplicacion entera. Se llama con ventanas ya
- * abiertas, asi que ademas de instalar el look and feel hay que repintar y
- * redimensionar lo que ya estaba en pantalla.
+ * Aplica a la aplicacion entera el tema y el idioma elegidos. El idioma tambien
+ * se le dice a Swing: el selector de carpetas trae sus propios textos.
  */
 public final class ThemeManager
 {
+	private ThemeManager()
+	{
+	}
 
 	public static void setupSystemTheme()
 	{
+		applyLanguageToSwing();
 		DashboardTheme.install();
-		for( Window window : Window.getWindows() )
-		{
-			// Sin pack() las ventanas ya abiertas conservan el tamano calculado con
-			// el look and feel anterior y los componentes salen recortados
-			SwingUtilities.updateComponentTreeUI( window );
-			window.pack();
-		}
+	}
+
+	public static void applyLanguageToSwing()
+	{
+		JComponent.setDefaultLocale( Locale.forLanguageTag( UiSettings.language().code() ) );
 	}
 }

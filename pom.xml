@@ -109,6 +109,10 @@
         <configuration>
           <excludedGroups>${endershare.excludedTestGroups}</excludedGroups>
           <groups>${endershare.testGroups}</groups>
+          <!-- El idioma sale del ordenador si nadie lo elige: las pruebas lo fijan para dar lo mismo en todos -->
+          <systemPropertyVariables>
+            <endershare.language>en</endershare.language>
+          </systemPropertyVariables>
         </configuration>
       </plugin>
       <plugin>

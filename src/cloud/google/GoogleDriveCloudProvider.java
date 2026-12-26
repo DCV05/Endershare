@@ -1,5 +1,7 @@
 package cloud.google;
 
+import static app.Texts.tr;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,7 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.swing.JOptionPane;
+import view.components.Dialogs;
 
 import com.google.api.client.auth.oauth2.Credential;
 import com.google.api.client.auth.oauth2.TokenResponseException;
@@ -124,13 +126,12 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 		catch( IOException credentialsFailure )
 		{
 			app.Log.event( "CLOUD_BACKUP", "No se pudo leer el fichero de credenciales de Google Drive", credentialsFailure );
-			JOptionPane.showMessageDialog( null, "Credentials file not found or inaccessible or another thing went wrong, try again.",
-					"Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", "credentials" ) );
 		}
 		catch( GeneralSecurityException transportFailure )
 		{
 			app.Log.event( "CLOUD_BACKUP", "No se pudo crear el transporte seguro contra Google Drive", transportFailure );
-			JOptionPane.showMessageDialog( null, "Something went wrong, try again.", "Google Drive error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Something went wrong, try again." ) );
 		}
 	}
 
@@ -141,8 +142,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 	{
 		if( drive == null )
 		{
-			JOptionPane.showMessageDialog( null, "Sign into Google Drive to be able to upload server data.", "Error",
-					JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Sign into Google Drive to be able to upload server data." ) );
 			return;
 		}
 
@@ -173,13 +173,12 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 		catch( GoogleJsonResponseException apiFailure )
 		{
 			app.Log.event( "CLOUD_BACKUP", "Google Drive rechazo la subida de " + serverZip, apiFailure );
-			JOptionPane.showMessageDialog( null, "Unable to upload file: " + apiFailure.getDetails(), "Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Unable to upload file: {0}", apiFailure.getDetails() ) );
 		}
 		catch( IOException uploadFailure )
 		{
 			app.Log.event( "CLOUD_BACKUP", "No se pudo subir " + serverZip, uploadFailure );
-			JOptionPane.showMessageDialog( null, "File not found or inaccessible or another thing went wrong, try again.", "Error",
-					JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", "credentials" ) );
 		}
 
 	}
@@ -270,7 +269,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			}
 			catch( IOException downloadFailure )
 			{
-				JOptionPane.showMessageDialog( null, "Something went wrong, try again.", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "Something went wrong, try again." ) );
 				app.Log.event( "CLOUD_BACKUP", "No se pudo descargar la copia en " + serverDestinataryFolder, downloadFailure );
 			}
 		} while( false );
@@ -465,9 +464,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			}
 			catch( IOException creationFailure )
 			{
-				JOptionPane.showMessageDialog( null,
-						"File " + folderName + " not found or inaccessible or another thing went wrong, try again.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", folderName ) );
 				app.Log.event( "CLOUD_BACKUP", "No se pudo crear la carpeta " + folderName + " en Google Drive", creationFailure );
 			}
 		} while( false );
@@ -542,8 +539,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			// Sin carpeta propia no somos el dueno: un invitado no puede reinvitar
 			if( folderId == null )
 			{
-				JOptionPane.showMessageDialog( null, "Only the owner of this server can invite new hosts.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "Only the owner of this server can invite new hosts." ) );
 				break;
 			}
 
@@ -564,8 +560,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			}
 			catch( IOException invitationFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible or another thing went wrong, try again.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "credentials" ) );
 				app.Log.event( "CLOUD_BACKUP", "No se pudo invitar a " + email + " a la carpeta del servidor", invitationFailure );
 			}
 		} while( false );
@@ -606,12 +601,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 
 		if( backupFolderId != null )
 		{
-			JOptionPane.showMessageDialog(
-					null,
-					"Backups folder created successfully!",
-					"Google Drive",
-					JOptionPane.INFORMATION_MESSAGE );
-			MainFrame.createServerBackupsFolderInCloud.setVisible( false );
+			Dialogs.info( "Endershare", tr( "Backups folder created successfully!" ) );
 		}
 	}
 

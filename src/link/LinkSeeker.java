@@ -37,7 +37,8 @@ public final class LinkSeeker
 
 	public interface Ui
 	{
-		void status( String line );
+		/** Conectado a {@code world}, o buscando todavia si es null. */
+		void status( String world, boolean readOnly );
 
 		void peers( String line );
 
@@ -82,7 +83,7 @@ public final class LinkSeeker
 			return thread;
 		} );
 		scheduler.scheduleWithFixedDelay( this::tick, 2, TICK_SECONDS, TimeUnit.SECONDS );
-		ui.status( "BUSCANDO" );
+		ui.status( null, false );
 	}
 
 	public synchronized void stop()
@@ -114,7 +115,7 @@ public final class LinkSeeker
 				if( probe( candidate ) && connect( candidate ) )
 					return;
 			}
-			ui.status( "BUSCANDO" );
+			ui.status( null, false );
 		}
 		catch( Exception ignored )
 		{
@@ -173,7 +174,7 @@ public final class LinkSeeker
 				public void onConnected( boolean authed, String world )
 				{
 					PREFERENCES.put( "last_good_address", address );
-					ui.status( "CONECTADO" + (authed ? "" : " (solo lectura)") + " · " + world + " · " + address );
+					ui.status( world, !authed );
 				}
 
 				@Override
@@ -204,9 +205,7 @@ public final class LinkSeeker
 				public void onClosed()
 				{
 					active = null;
-					ui.status( "BUSCANDO" );
-					ui.peers( "—" );
-					ui.players( "—" );
+					ui.status( null, false );
 				}
 			} );
 			active = client;

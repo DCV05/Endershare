@@ -1,5 +1,7 @@
 package jgit;
 
+import static app.Texts.tr;
+
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -91,7 +93,7 @@ public final class GitBackupPreflight
 		{
 			if( serverRoot == null || !Files.isDirectory( serverRoot ) )
 			{
-				result = Result.failure( "The selected server folder is not accessible." );
+				result = Result.failure( tr( "The selected server folder is not accessible." ) );
 				break;
 			}
 
@@ -134,12 +136,12 @@ public final class GitBackupPreflight
 			}
 			catch( UnreadableBackupFile unreadable )
 			{
-				result = Result.failure( "The backup cannot read " + portable( unreadable.relativePath ) + "." );
+				result = Result.failure( tr( "A file could not be read or written: {0}", portable( unreadable.relativePath ) ) );
 				break;
 			}
 			catch( IOException walkFailure )
 			{
-				result = Result.failure( "The server folder could not be inspected before backup." );
+				result = Result.failure( tr( "The server folder could not be inspected before backup." ) );
 				break;
 			}
 
@@ -170,15 +172,13 @@ public final class GitBackupPreflight
 			if( !blockedFiles.isEmpty() )
 			{
 				result = Result.rejected( totalBytes, files, largeFiles, blockedFiles,
-						"GitHub blocks files over 100 MiB. Move or reduce " + summarize( blockedFiles )
-								+ " before retrying; no remote repository was created." );
+						tr( "GitHub does not take files over 100 MiB. Move or shrink {0}.", summarize( blockedFiles ) ) );
 				break;
 			}
 			if( totalBytes > MAX_RECOMMENDED_REPOSITORY_BYTES )
 			{
 				result = Result.rejected( totalBytes, files, largeFiles, blockedFiles,
-						"This server needs " + humanSize( totalBytes )
-								+ ". Endershare caps GitHub world repositories at the recommended 10 GiB size; no remote repository was created." );
+						tr( "This world takes {0} and GitHub recommends 10 GiB at most.", humanSize( totalBytes ) ) );
 				break;
 			}
 

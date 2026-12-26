@@ -1,5 +1,7 @@
 package minecraftServerManagement;
 
+import static app.Texts.tr;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -47,18 +49,18 @@ public final class WorldImportService
 		{
 			do
 			{
-				Path server = requireDirectory( serverDirectory, "The selected Forge server folder does not exist." );
-				Path candidate = requireExisting( source, "The selected world source does not exist." );
+				Path server = requireDirectory( serverDirectory, tr( "The world folder does not exist." ) );
+				Path candidate = requireExisting( source, tr( "The selected world source does not exist." ) );
 				target = configuredWorldDirectory( server );
 				if( candidate.equals( target ) || candidate.startsWith( target ) )
 				{
-					result = ImportResult.failure( target, "The active server world cannot be imported into itself." );
+					result = ImportResult.failure( target, tr( "The active server world cannot be imported into itself." ) );
 					break;
 				}
 				if( Files.isDirectory( candidate ) && server.startsWith( candidate ) )
 				{
 					result = ImportResult.failure( target,
-							"Select the world folder, not the Forge server folder or one of its parents." );
+							tr( "Choose the world folder, not the server one." ) );
 					break;
 				}
 
@@ -76,7 +78,7 @@ public final class WorldImportService
 					String candidateName = candidate.getFileName().toString().toLowerCase();
 					if( !candidateName.endsWith( ".zip" ) )
 					{
-						result = ImportResult.failure( target, "Select a Minecraft world folder or a .zip archive." );
+						result = ImportResult.failure( target, tr( "Select a Minecraft world folder or a .zip archive." ) );
 						break;
 					}
 					extractZip( candidate, extracted );
@@ -85,7 +87,7 @@ public final class WorldImportService
 				Path worldRoot = findWorldRoot( extracted );
 				if( worldRoot == null )
 				{
-					result = ImportResult.failure( target, "No unique level.dat was found in the selected source." );
+					result = ImportResult.failure( target, tr( "No unique level.dat was found in the selected source." ) );
 					break;
 				}
 
@@ -119,7 +121,7 @@ public final class WorldImportService
 						}
 						catch( IOException rollbackFailure )
 						{
-							throw new IOException( "Import failed; the previous world remains safely at " + backup + ".",
+							throw new IOException( tr( "It failed halfway. The previous world is safe in {0}", backup ),
 									rollbackFailure );
 						}
 					}
@@ -131,7 +133,7 @@ public final class WorldImportService
 		catch( Exception anyImportFailure )
 		{
 			String message = anyImportFailure.getMessage() == null
-					? "The world could not be imported."
+					? tr( "The world could not be imported." )
 					: anyImportFailure.getMessage();
 			result = new ImportResult( false, target, backup, message );
 		}
@@ -146,7 +148,7 @@ public final class WorldImportService
 
 	public static Path configuredWorldDirectory( Path serverDirectory ) throws IOException
 	{
-		Path server = requireDirectory( serverDirectory, "The selected Forge server folder does not exist." );
+		Path server = requireDirectory( serverDirectory, tr( "The world folder does not exist." ) );
 		Properties properties = new Properties();
 		Path propertiesFile = server.resolve( "server.properties" );
 		if( Files.isRegularFile( propertiesFile ) )
@@ -162,7 +164,7 @@ public final class WorldImportService
 		Path target = server.resolve( levelName ).normalize();
 		if( !target.startsWith( server ) || target.equals( server ) )
 		{
-			throw new IOException( "The configured level-name points outside the server folder." );
+			throw new IOException( tr( "The configured level-name points outside the server folder." ) );
 		}
 		return target;
 	}
@@ -194,7 +196,7 @@ public final class WorldImportService
 			public FileVisitResult preVisitDirectory( Path directory, BasicFileAttributes attributes ) throws IOException
 			{
 				if( Files.isSymbolicLink( directory ) )
-					throw new IOException( "Symbolic links are not allowed in imported worlds." );
+					throw new IOException( tr( "Symbolic links are not allowed in imported worlds." ) );
 				Files.createDirectories( destination.resolve( source.relativize( directory ).toString() ) );
 				return FileVisitResult.CONTINUE;
 			}
@@ -203,7 +205,7 @@ public final class WorldImportService
 			public FileVisitResult visitFile( Path file, BasicFileAttributes attributes ) throws IOException
 			{
 				if( Files.isSymbolicLink( file ) )
-					throw new IOException( "Symbolic links are not allowed in imported worlds." );
+					throw new IOException( tr( "Symbolic links are not allowed in imported worlds." ) );
 				enforceSizeLimits( files.incrementAndGet(), bytes.addAndGet( attributes.size() ) );
 				Path output = destination.resolve( source.relativize( file ).toString() );
 				Files.copy( file, output, StandardCopyOption.COPY_ATTRIBUTES );
@@ -228,7 +230,7 @@ public final class WorldImportService
 				String portableName = entry.getName().replace( '\\', '/' );
 				Path output = destination.resolve( portableName ).normalize();
 				if( !output.startsWith( destination ) )
-					throw new IOException( "The ZIP contains an unsafe path." );
+					throw new IOException( tr( "The ZIP contains an unsafe path." ) );
 				if( entry.isDirectory() )
 				{
 					Files.createDirectories( output );
@@ -257,7 +259,7 @@ public final class WorldImportService
 	{
 		if( entries > MAX_ARCHIVE_ENTRIES || bytes > MAX_UNCOMPRESSED_BYTES )
 		{
-			throw new IOException( "The selected world exceeds the safe import limits." );
+			throw new IOException( tr( "The selected world exceeds the safe import limits." ) );
 		}
 	}
 
@@ -337,8 +339,8 @@ public final class WorldImportService
 		private static ImportResult success( Path world, Path backup )
 		{
 			return new ImportResult( true, world, backup, backup == null
-					? "World imported successfully."
-					: "World imported successfully; the previous world is preserved at " + backup + "." );
+					? tr( "World imported successfully." )
+					: tr( "World imported. The previous one is in {0}", backup ) );
 		}
 
 		private static ImportResult failure( Path world, String message )

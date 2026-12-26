@@ -414,7 +414,7 @@ class GitUtilsIntegrationTest
 	{
 		String uncommitted = GitUtils.explainRebaseFailure( org.eclipse.jgit.api.RebaseResult.Status.UNCOMMITTED_CHANGES );
 		assertTrue( uncommitted.contains( "Your world is safe on this machine" ) );
-		assertTrue( uncommitted.contains( "PULL WORLD" ) );
+		assertTrue( uncommitted.contains( "download the latest copy" ) );
 		// El estado tecnico sobrevive para poder depurar con una captura
 		assertTrue( uncommitted.contains( "UNCOMMITTED_CHANGES" ) );
 		assertTrue( GitUtils.explainRebaseFailure( org.eclipse.jgit.api.RebaseResult.Status.CONFLICTS )
