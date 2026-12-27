@@ -179,7 +179,7 @@ public final class MinecraftLauncher
 	}
 
 	/** El id lleva esa version y no otra que empieza igual: «1.19» no esta en «1.19.2» ni en «0.21.19». */
-	static boolean namesVersion( String versionId, String minecraftVersion )
+	public static boolean namesVersion( String versionId, String minecraftVersion )
 	{
 		return java.util.regex.Pattern.compile( "(?<![0-9.])" + java.util.regex.Pattern.quote( minecraftVersion ) + "(?!\\.?[0-9])" )
 				.matcher( versionId ).find();

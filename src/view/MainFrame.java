@@ -1525,13 +1525,19 @@ public final class MainFrame
 			}
 			Path gameDirectory = ownProfile == null ? null : ownProfile.gameDirectory();
 
+			// Quien deje el juego abierto entra desde su lista de Multijugador: el mundo
+			// tiene que estar ya en ella
+			String listedName = "Endershare · " + entry.name();
+			if( address != null )
+				app.ServersDat.upsertServer( (gameDirectory == null ? minecraftDirectory : gameDirectory).resolve( "servers.dat" ), listedName, address );
+
 			// 2. Con el juego YA abierto no se puede entrar solo: se ofrece cerrar.
 			// El proceso del server hosteado por esta app queda excluido SIEMPRE
 			var runningClient = app.RunningMinecraftClient.find( hostedServerPids() );
 			if( runningClient.isPresent() )
 			{
 				String runningVersion = runningClient.get().versionId();
-				boolean sameVersion = version != null && runningVersion != null && runningVersion.contains( version );
+				boolean sameVersion = version != null && runningVersion != null && app.MinecraftLauncher.namesVersion( runningVersion, version );
 				String message = sameVersion
 						? tr( "{0} is already in your Minecraft server list. To go straight in, Minecraft has to close and open again.", entry.name() )
 						: tr( "You have {0} open and {1} uses {2}. Minecraft has to close and open again with the right version.",
@@ -1586,11 +1592,10 @@ public final class MainFrame
 				}
 			}
 
-			// 4. Pase lo que pase despues, el mundo queda en la lista de Multijugador de la
-			// carpeta con la que se abre el juego. Va con el juego ya cerrado: al salir
-			// escribe su propia lista encima
+			// 4. Otra vez en la lista, ahora con el juego cerrado (al salir escribe la suya
+			// encima) y en la carpeta definitiva, que con mods de Forge es la del mundo
 			boolean listed = address != null && app.ServersDat.upsertServer(
-					(gameDirectory == null ? minecraftDirectory : gameDirectory).resolve( "servers.dat" ), "Endershare · " + entry.name(), address );
+					(gameDirectory == null ? minecraftDirectory : gameDirectory).resolve( "servers.dat" ), listedName, address );
 			if( listed )
 				appendDashboardActivity( tr( "{0} is now in your Minecraft server list", entry.name() ) );
 
