@@ -37,6 +37,25 @@ public final class ClientMods
 	{
 	}
 
+	/** Los que la app copio del mundo a esta carpeta de juego: no son del jugador. */
+	public static Set<String> syncedNames( Path gameDirectory )
+	{
+		Set<String> result = Set.of();
+		Path manifest      = gameDirectory.resolve( "mods" ).resolve( MANIFEST );
+		if( Files.isRegularFile( manifest ) )
+		{
+			try
+			{
+				result = new LinkedHashSet<>( Files.readAllLines( manifest ) );
+			}
+			catch( IOException unreadable )
+			{
+				// Sin la lista se ven todos como suyos, que es lo que habia
+			}
+		}
+		return result;
+	}
+
 	/** Cierto si el mundo trae mods que sincronizar. */
 	public static boolean worldHasMods( Path worldDirectory )
 	{

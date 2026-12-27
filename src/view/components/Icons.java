@@ -99,6 +99,17 @@ public enum Icons
 			}
 		}
 	},
+	MODS
+	{
+		@Override
+		void draw( Graphics2D canvas )
+		{
+			// Una pieza de rompecabezas: cuadro con un saliente arriba y otro a la derecha
+			canvas.draw( new Rectangle2D.Double( 4, 9, 11, 11 ) );
+			lines( canvas, false, 7.5, 9, 7.5, 5, 11.5, 5, 11.5, 9 );
+			lines( canvas, false, 15, 12.5, 19, 12.5, 19, 16.5, 15, 16.5 );
+		}
+	},
 	MORE
 	{
 		@Override
