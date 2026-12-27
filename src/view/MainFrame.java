@@ -666,7 +666,19 @@ public final class MainFrame
 			@Override
 			public void playWorld( MinecraftDashboard.ServerEntry entry )
 			{
-				launchGameForWorld( entry );
+				playWorldInOneGo( entry );
+			}
+			@Override
+			public void hideWorld( MinecraftDashboard.ServerEntry entry )
+			{
+				app.HiddenWorlds.hide( entry.path() );
+				refreshDashboardState();
+			}
+			@Override
+			public void showHiddenWorlds()
+			{
+				app.HiddenWorlds.showAll();
+				refreshDashboardState();
 			}
 			@Override
 			public void wantToPlay( MinecraftDashboard.ServerEntry entry )
@@ -1100,9 +1112,39 @@ public final class MainFrame
 				decoratedRecentServers() );
 		dashboard.setState( dashboardState );
 		dashboard.showLocalAddress( serverIsOn ? localNetworkAddress() : null );
+		refreshPeople( authenticated ? repository : null );
 		dashboard.showPublicUrl( playitAgent != null && playitAgent.enabled, playitAgent == null ? null : playitAgent.tunnel_address );
 		turnOnOffBtn = dashboard.primaryActionButton();
 		consoleArea = dashboard.consoleArea();
+	}
+
+	// Quien puede abrir el mundo: cambia muy de tarde en tarde, asi que se pregunta
+	// a GitHub al entrar en el y luego cada diez minutos
+	private static final long PEOPLE_REFRESH_MILLIS = 10 * 60 * 1000L;
+	private String peopleRepository                 = null;
+	private long peopleAskedMillis                  = 0;
+
+	private void refreshPeople( String repository )
+	{
+		boolean sameWorld = java.util.Objects.equals( repository, peopleRepository );
+		if( sameWorld && System.currentTimeMillis() - peopleAskedMillis < PEOPLE_REFRESH_MILLIS )
+			return;
+		peopleRepository  = repository;
+		peopleAskedMillis = System.currentTimeMillis();
+		if( !sameWorld )
+			dashboard.showPeople( List.of() );
+		if( repository == null )
+			return;
+		new Thread( () ->
+		{
+			List<String> people = GitUtils.peopleOf( repository );
+			SwingUtilities.invokeLater( () ->
+			{
+				// Una respuesta del mundo anterior no puede quedarse en este
+				if( repository.equals( peopleRepository ) && !people.isEmpty() )
+					dashboard.showPeople( people );
+			} );
+		}, "endershare-people" ).start();
 	}
 
 	// ---- FASE 7 — Actualizador -----------------------------------------------
@@ -1364,6 +1406,7 @@ public final class MainFrame
 		}
 		// Mundos suscritos o descubiertos en GitHub sin copia local: se ven (y se
 		// puede copiar su IP si estan vivos) aunque nunca se hayan clonado aqui
+		java.util.Set<String> hidden                       = app.HiddenWorlds.all();
 		java.util.LinkedHashMap<String, Kind> remoteWorlds = new java.util.LinkedHashMap<>();
 		for( String repo : app.WorldSubscriptions.all( quietNickname() ) )
 			remoteWorlds.put( repo, Kind.SHARED_REMOTE );
@@ -1375,7 +1418,7 @@ public final class MainFrame
 		for( java.util.Map.Entry<String, Kind> remote : remoteWorlds.entrySet() )
 		{
 			String repo = remote.getKey();
-			if( coveredRepos.contains( repo ) )
+			if( coveredRepos.contains( repo ) || hidden.contains( repo ) )
 				continue;
 			coveredRepos.add( repo );
 			var status = worldStatusScanner.statusOf( repo ).orElse( null );
@@ -1440,17 +1483,47 @@ public final class MainFrame
 			// un lease que quiza la omitio
 			if( version == null && !entry.remoteOnly() )
 				version = ForgeUtils.getMinecraftVersion( Path.of( entry.path() ) );
-			if( address != null )
+			// En el ordenador que lo tiene abierto se entra directo: por la direccion
+			// publica cada paso del jugador saldria a internet para volver aqui
+			boolean hostedHere = serverIsOn && entry.selected() && !entry.remoteOnly();
+			if( hostedHere )
+				address = actualServerPort == 25565 ? "localhost" : "localhost:" + actualServerPort;
+			else if( address != null )
 				copyAddressToClipboard( address );
 
+			// 1. Version de juego: la que ya eligio para este mundo; si no, la del perfil
+			// suyo que uso mas tarde y sirve (con sus mods y sus shaders); y solo si no
+			// tiene ninguno y hay varias instaladas, se le pregunta una vez
 			Path minecraftDirectory = app.MinecraftLauncher.defaultMinecraftDirectory();
-
-			// 1. Red de seguridad: pase lo que pase despues, el server queda en la
-			// lista de Multiplayer del juego con la direccion fresca
-			boolean listed = address != null && app.ServersDat.upsertServer(
-					minecraftDirectory.resolve( "servers.dat" ), "Endershare · " + entry.name(), address );
-			if( listed )
-				appendDashboardActivity( tr( "{0} is now in your Minecraft server list", entry.name() ) );
+			String worldKey         = repo == null ? entry.path() : repo;
+			String baseVersion      = version;
+			java.util.List<String> candidates = version == null ? java.util.List.of()
+					: app.MinecraftLauncher.installedVersionCandidates( minecraftDirectory, version );
+			var profiles          = app.MinecraftLauncher.defaultProfilesFile();
+			String remembered     = app.MinecraftLauncher.rememberedJoinVersion( worldKey );
+			var ownProfile        = app.MinecraftLauncher.lastUsedProfile( profiles,
+					remembered != null && candidates.contains( remembered ) ? java.util.List.of( remembered ) : candidates );
+			if( remembered != null && candidates.contains( remembered ) )
+			{
+				baseVersion = remembered;
+			}
+			else if( ownProfile != null )
+			{
+				baseVersion = ownProfile.versionId();
+			}
+			else if( candidates.size() > 1 )
+			{
+				String chosen = Dialogs.select( tr( "Which Minecraft do you want to use?" ),
+						tr( "{0} uses {1}. These versions you have can go in.", entry.name(), version ), tr( "Play" ), candidates );
+				if( chosen == null )
+				{
+					appendDashboardActivity( tr( "You did not go in" ) );
+					return;
+				}
+				baseVersion = chosen;
+				app.MinecraftLauncher.rememberJoinVersion( worldKey, chosen );
+			}
+			Path gameDirectory = ownProfile == null ? null : ownProfile.gameDirectory();
 
 			// 2. Con el juego YA abierto no se puede entrar solo: se ofrece cerrar.
 			// El proceso del server hosteado por esta app queda excluido SIEMPRE
@@ -1490,36 +1563,11 @@ public final class MainFrame
 				return;
 			}
 
-			// 3. Version de juego: vanilla exacta por defecto; si el jugador tiene
-			// instaladas variantes compatibles (su Fabric, OptiFine...) se le
-			// ofrecen UNA vez y la eleccion se recuerda por mundo
-			String baseVersion = version;
-			java.util.List<String> candidates = app.MinecraftLauncher.installedVersionCandidates( minecraftDirectory, version );
-			String remembered = repo == null ? null : app.MinecraftLauncher.rememberedJoinVersion( repo );
-			if( remembered != null && candidates.contains( remembered ) )
-			{
-				baseVersion = remembered;
-			}
-			else if( candidates.size() > 1 )
-			{
-				String chosen = Dialogs.select( tr( "Which Minecraft do you want to use?" ),
-						tr( "{0} uses {1}. These versions you have can go in.", entry.name(), version ), tr( "Play" ), candidates );
-				if( chosen == null )
-				{
-					appendDashboardActivity( tr( "You did not go in" ) );
-					return;
-				}
-				baseVersion = chosen;
-				if( repo != null )
-					app.MinecraftLauncher.rememberJoinVersion( repo, chosen );
-			}
-
-			// 4. Mods del mundo: un server Forge/NeoForge exige que el cliente lleve
+			// 3. Mods del mundo: un server Forge/NeoForge exige que el cliente lleve
 			// exactamente sus mods, asi que con copia local el perfil usa una carpeta
 			// de juego propia con los mods del server sincronizados. Fabric se queda
 			// como estaba: sus servers suelen llevar mods solo de servidor y el
 			// jugador tiene los suyos de cliente en la carpeta por defecto
-			Path gameDirectory = null;
 			if( !entry.remoteOnly() && app.MinecraftLauncher.isModdedVersion( baseVersion, version )
 					&& LoaderKind.detect( Path.of( entry.path() ) ) != LoaderKind.FABRIC
 					&& app.ClientMods.worldHasMods( Path.of( entry.path() ) ) )
@@ -1538,14 +1586,23 @@ public final class MainFrame
 				}
 			}
 
-			// 5. Quick play: version heredada con --quickPlayMultiplayer para que
-			// el juego arranque dentro del server; sin direccion (mundo libre) el
-			// perfil apunta a la version elegida a secas
-			boolean quickPlay = address != null
+			// 4. Pase lo que pase despues, el mundo queda en la lista de Multijugador de la
+			// carpeta con la que se abre el juego. Va con el juego ya cerrado: al salir
+			// escribe su propia lista encima
+			boolean listed = address != null && app.ServersDat.upsertServer(
+					(gameDirectory == null ? minecraftDirectory : gameDirectory).resolve( "servers.dat" ), "Endershare · " + entry.name(), address );
+			if( listed )
+				appendDashboardActivity( tr( "{0} is now in your Minecraft server list", entry.name() ) );
+
+			// 5. Quick play (1.20+): version heredada con --quickPlayMultiplayer para que
+			// el juego arranque dentro del server; en las anteriores no existe y el
+			// jugador entra desde su lista
+			app.MinecraftLauncher.closeRunningLauncher();
+			boolean quickPlay = address != null && app.MinecraftLauncher.supportsQuickPlay( version )
 					&& app.MinecraftLauncher.writeQuickPlayVersion( minecraftDirectory, baseVersion, address );
 			String profileVersion = quickPlay ? app.MinecraftLauncher.QUICK_PLAY_VERSION_ID : baseVersion;
-			boolean profileReady = app.MinecraftLauncher.upsertProfile(
-					app.MinecraftLauncher.defaultProfilesFile(), entry.name(), profileVersion, gameDirectory );
+			boolean profileReady = app.MinecraftLauncher.upsertProfile( profiles, entry.name(), profileVersion, gameDirectory,
+					ownProfile == null ? null : ownProfile.javaArgs() );
 			boolean launcherOpened = app.MinecraftLauncher.openLauncher();
 
 			String summary;
@@ -1553,6 +1610,8 @@ public final class MainFrame
 			{
 				if( quickPlay )
 					summary = tr( "Launcher open. Press play and you appear inside {0}", entry.name() );
+				else if( listed && profileReady )
+					summary = tr( "Launcher open. Press play and go in from Multiplayer, Endershare · {0}", entry.name() );
 				else if( profileReady )
 					summary = tr( "Launcher open with Minecraft {0}", baseVersion );
 				else
@@ -1566,6 +1625,45 @@ public final class MainFrame
 			}
 			appendDashboardActivity( summary );
 		}, "endershare-play-world" ).start();
+	}
+
+	// El mundo que se esta arrancando para jugar, y desde cuando: si el arranque no
+	// llega a nada, un «Jugar» de hace rato no puede abrir Minecraft mas tarde
+	private volatile String playWhenReadyPath = null;
+	private volatile long playWhenReadyMillis = 0;
+	private static final long PLAY_WHEN_READY_MILLIS = 5 * 60 * 1000L;
+
+	/** Jugar: si el mundo es de este ordenador y nadie lo tiene abierto, lo arranca antes. */
+	private void playWorldInOneGo( MinecraftDashboard.ServerEntry entry )
+	{
+		boolean open = entry.world() != null && entry.world().live();
+		if( entry.remoteOnly() || open )
+		{
+			launchGameForWorld( entry );
+			return;
+		}
+		if( !entry.selected() )
+			openKnownServer( entry.path() );
+		boolean loaded = serverOpenedDirectory != null
+				&& new File( entry.path() ).getAbsolutePath().equals( serverOpenedDirectory.getAbsolutePath() );
+		// Con otro mundo en marcha no se cambia: openKnownServer ya ha dicho por que
+		if( !loaded || serverIsOn )
+			return;
+		playWhenReadyMillis = System.currentTimeMillis();
+		playWhenReadyPath   = entry.path();
+		showDashboardPage( MinecraftDashboard.Page.OVERVIEW );
+		startServerFromDashboard();
+	}
+
+	/** El mundo ya admite jugadores: si se arranco para jugar, se abre Minecraft. */
+	private void playIfItWasAskedFor()
+	{
+		String path       = playWhenReadyPath;
+		playWhenReadyPath = null;
+		if( path == null || System.currentTimeMillis() - playWhenReadyMillis > PLAY_WHEN_READY_MILLIS )
+			return;
+		decoratedRecentServers().stream().filter( entry -> entry.selected() && entry.path().equals( path ) ).findFirst()
+				.ifPresent( this::launchGameForWorld );
 	}
 
 	/** PIDs que el detector de cliente debe ignorar: esta app y su server hosteado. */
@@ -2828,6 +2926,7 @@ public final class MainFrame
 			GitUtils.activeAutoSave();
 		}
 		startPlayitTunnelIfConfigured();
+		playIfItWasAskedFor();
 	}
 
 	/**

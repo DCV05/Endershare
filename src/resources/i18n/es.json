@@ -474,5 +474,11 @@
 	"The world is copied to GitHub.": "El mundo está copiado en GitHub.",
 	"The world is starting": "El mundo está arrancando",
 	"On your network or VPN": "Por tu red o VPN",
-	"Someone has played since your last copy, so nothing was changed. If you download theirs, yours is kept aside.": "Alguien ha jugado después de tu última copia, así que no se ha tocado nada. Si descargas la suya, la tuya se guarda aparte."
+	"Someone has played since your last copy, so nothing was changed. If you download theirs, yours is kept aside.": "Alguien ha jugado después de tu última copia, así que no se ha tocado nada. Si descargas la suya, la tuya se guarda aparte.",
+	"The world is closing": "El mundo se está cerrando",
+	"{0}, you": "{0}, tú",
+	"Show them": "Volver a verlos",
+	"Hidden worlds": "Mundos ocultos",
+	"Hide from this list": "Quitar de esta lista",
+	"Launcher open. Press play and go in from Multiplayer, Endershare · {0}": "Lanzador abierto. Pulsa jugar y entra desde Multijugador, Endershare · {0}"
 }

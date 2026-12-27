@@ -1041,6 +1041,29 @@ public final class GitUtils
 	}
 
 	/** Invita al usuario indicado al repositorio del servidor abierto ahora mismo. */
+	/** Quien puede abrir un mundo, el dueño incluido. Vacia si GitHub no lo dice. */
+	public static List<String> peopleOf( String repoFullName )
+	{
+		List<String> result = new ArrayList<>();
+		try
+		{
+			String token                  = TokenStore.getSavedUserData().get( "token" );
+			String url                    = githubApiBase() + "/repos/" + HostLock.encodedRepo( repoFullName ) + "/collaborators?per_page=100";
+			HttpResponse<String> response = HTTP_CLIENT.send( authenticatedRequest( url, token ).GET().build(), HttpResponse.BodyHandlers.ofString() );
+			if( response.statusCode() == 200 )
+			{
+				for( JsonNode person : JSON_MAPPER.readTree( response.body() ) )
+					result.add( person.path( "login" ).asText() );
+			}
+		}
+		catch( Exception unanswered )
+		{
+			// Es informativo: sin respuesta se queda la frase de siempre
+			app.Log.event( "GIT_AUTH", "No se pudo saber quien puede abrir " + repoFullName, unanswered );
+		}
+		return result;
+	}
+
 	public static boolean inviteHostingUser( String username )
 	{
 		boolean result;

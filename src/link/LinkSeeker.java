@@ -198,7 +198,7 @@ public final class LinkSeeker
 				@Override
 				public void onEvent( String description )
 				{
-					ui.chat( "-- " + description );
+					ui.chat( description );
 				}
 
 				@Override

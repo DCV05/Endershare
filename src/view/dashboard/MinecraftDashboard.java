@@ -319,6 +319,13 @@ public final class MinecraftDashboard extends JPanel
 		default void playWorld( ServerEntry entry )
 		{
 		}
+		/** Quita de la lista un mundo que solo esta en GitHub; alli no se toca. */
+		default void hideWorld( ServerEntry entry )
+		{
+		}
+		default void showHiddenWorlds()
+		{
+		}
 		default void wantToPlay( ServerEntry entry )
 		{
 		}
@@ -389,6 +396,8 @@ public final class MinecraftDashboard extends JPanel
 	private static final double[] WORLD_COLUMNS = { -2.5, -2.2, -3.3, 124, 100, 32 };
 	private static final int[] AUTOSAVE_SECONDS = { 0, 5 * 60, 10 * 60, 30 * 60, 60 * 60, 2 * 60 * 60 };
 	private static final int ACTIVITY_LINES = 12;
+	/** El nombre de red que pone ForgeUtils cuando nadie ha elegido uno. */
+	private static final String DEFAULT_NETWORK = "DefaultNetworkName";
 
 	private final Actions actions;
 	private final List<Runnable> translations = new ArrayList<>();
@@ -406,7 +415,14 @@ public final class MinecraftDashboard extends JPanel
 	private final JLabel pageTitle = Ui.title( "" );
 	private final JLabel phaseMark = Ui.text( "" );
 	private final JTextArea pageNote = Ui.paragraph( "", TEXT_MUTED );
-	private final UiButton primaryAction = new UiButton( "", ButtonKind.PRIMARY );
+	private final UiButton primaryAction = new UiButton( "", ButtonKind.SECONDARY );
+	private final UiButton playAction = new UiButton( "", ButtonKind.PRIMARY );
+	private final JTextArea peopleNote = Ui.paragraph( "", TEXT_MUTED );
+	private List<String> people = List.of();
+	private JPanel vpnAddressRow;
+	private JPanel vpnNameRow;
+	private JPanel hiddenWorldsRow;
+	private final JLabel hiddenWorldsCount = Ui.text( "" );
 	private JPanel worldsActions;
 	private JPanel serverActions;
 	private JPanel errorBanner;
@@ -633,7 +649,11 @@ public final class MinecraftDashboard extends JPanel
 		updateOverview();
 		updateServers();
 		updateBackups();
+		updatePeople();
 		updateNetwork();
+		int hidden = app.HiddenWorlds.all().size();
+		hiddenWorldsRow.setVisible( hidden > 0 );
+		hiddenWorldsCount.setText( Integer.toString( hidden ) );
 		updateSettings();
 		updateActionAvailability();
 		revalidate();
@@ -818,7 +838,9 @@ public final class MinecraftDashboard extends JPanel
 				fixedButton( () -> tr( "Open folder" ), ButtonKind.SECONDARY, actions::openServer ),
 				fixedButton( () -> tr( "New world" ), ButtonKind.PRIMARY, actions::createServer ),
 				Ui.menu( tr( "More actions" ), menu -> menu.add( Ui.item( tr( "Check again now" ), actions::refreshNetwork ) ) ) );
-		serverActions = Ui.trailing( primaryAction, Ui.menu( tr( "More actions" ), this::fillServerMenu ) );
+		playAction.addActionListener( event -> openedEntry().ifPresent( actions::playWorld ) );
+		bind( () -> playAction.setText( tr( "Play" ) ) );
+		serverActions = Ui.trailing( playAction, primaryAction, Ui.menu( tr( "More actions" ), this::fillServerMenu ) );
 
 		JPanel heading = Ui.columns( 14, new double[]{ 0, -1, 0, 0 }, pageTitle, phaseMark, worldsActions, serverActions );
 
@@ -913,10 +935,26 @@ public final class MinecraftDashboard extends JPanel
 
 		inviteButton.addActionListener( event -> actions.inviteHost() );
 		bind( () -> inviteButton.setText( tr( "Invite" ) ) );
-		JTextArea sharedNote = Ui.paragraph( "", TEXT_MUTED );
-		bind( () -> sharedNote.setText( tr( "Whoever you invite can open this world on their computer and carry on where you left it." ) ) );
-		JPanel shared = Ui.block( fixedLabel( () -> tr( "Who can open it" ) ), inviteButton, Ui.padded( sharedNote ) );
+		bind( this::updatePeople );
+		JPanel shared = Ui.block( fixedLabel( () -> tr( "Who can open it" ) ), inviteButton, Ui.padded( peopleNote ) );
 		return page( copy, shared );
+	}
+
+	/** Quien puede abrir el mundo segun GitHub; con uno solo sigue la explicacion de para que sirve invitar. */
+	public void showPeople( List<String> names )
+	{
+		people = List.copyOf( names );
+		updatePeople();
+	}
+
+	private void updatePeople()
+	{
+		boolean shared = people.size() > 1;
+		peopleNote.setText( shared
+				? people.stream().map( name -> name.equalsIgnoreCase( state.githubAccount() ) ? tr( "{0}, you", name ) : name )
+						.collect( java.util.stream.Collectors.joining( "\n" ) )
+				: tr( "Whoever you invite can open this world on their computer and carry on where you left it." ) );
+		peopleNote.setForeground( shared ? TEXT : TEXT_MUTED );
 	}
 
 	private JPanel buildNetworkPage()
@@ -925,12 +963,12 @@ public final class MinecraftDashboard extends JPanel
 		bind( () -> scanButton.setText( tr( "Check now" ) ) );
 		networkAddress.setFont( DashboardTheme.mono( BODY ) );
 		networkLocalAddress.setFont( DashboardTheme.mono( BODY ) );
+		vpnAddressRow = Ui.row( fixedLabel( () -> tr( "On your network or VPN" ) ), networkLocalAddress );
+		vpnNameRow    = Ui.row( fixedLabel( () -> tr( "Network name" ) ), networkNameValue );
 		JPanel connection = Ui.block( fixedLabel( () -> tr( "Who has it open" ) ), scanButton,
 				Ui.row( fixedLabel( () -> tr( "Host" ) ), networkHost ),
 				Ui.row( fixedLabel( () -> tr( "Address" ) ), networkAddress ),
-				Ui.row( fixedLabel( () -> tr( "On your network or VPN" ) ), networkLocalAddress ),
-				Ui.row( fixedLabel( () -> tr( "Port" ) ), networkPort ),
-				Ui.row( fixedLabel( () -> tr( "Network name" ) ), networkNameValue ) );
+				Ui.row( fixedLabel( () -> tr( "Port" ) ), networkPort ), vpnAddressRow, vpnNameRow );
 
 		configureLog( linkChatArea );
 		JScrollPane chat = Ui.scroll( linkChatArea, PANEL_BACKGROUND );
@@ -1042,10 +1080,12 @@ public final class MinecraftDashboard extends JPanel
 		notifications.addActionListener( event -> app.Notifier.setEnabled( notifications.isSelected() ) );
 		bind( () -> notifications.setText( tr( "When someone opens or frees one of my worlds" ) ) );
 
+		UiButton showHidden = fixedButton( () -> tr( "Show them" ), ButtonKind.SECONDARY, actions::showHiddenWorlds );
+		hiddenWorldsRow     = Ui.row( fixedLabel( () -> tr( "Hidden worlds" ) ), Ui.columns( 12, new double[]{ -1, 0 }, hiddenWorldsCount, showHidden ) );
 		JPanel look = Ui.block( fixedLabel( () -> tr( "This computer" ) ), null,
 				Ui.row( fixedLabel( () -> tr( "Language" ) ), leading( language ) ),
 				Ui.row( fixedLabel( () -> tr( "Colours" ) ), leading( theme ) ),
-				Ui.row( fixedLabel( () -> tr( "Tell me" ) ), notifications ) );
+				Ui.row( fixedLabel( () -> tr( "Tell me" ) ), notifications ), hiddenWorldsRow );
 
 		preferencesAccountButton.addActionListener( event -> toggleSession() );
 		JPanel account = Ui.block( new JLabel( "GitHub" ), preferencesAccountButton,
@@ -1314,7 +1354,8 @@ public final class MinecraftDashboard extends JPanel
 		String note = "";
 		if( activePage == Page.SERVERS )
 			note = worldsSummary();
-		else if( serverPage && state.phase() != Phase.ERROR )
+		// La frase del estado va en el Resumen; en las demas solo mientras algo se mueve
+		else if( serverPage && state.phase() != Phase.ERROR && (activePage == Page.OVERVIEW || state.phase().isBusy()) )
 			note = state.phaseDetail();
 		pageNote.setText( note );
 		pageNote.setVisible( !note.isBlank() );
@@ -1332,7 +1373,19 @@ public final class MinecraftDashboard extends JPanel
 			primaryAction.setText( state.phase().label() );
 		else
 			primaryAction.setText( tr( "Start world" ) );
-		primaryAction.setKind( online ? ButtonKind.DANGER : ButtonKind.PRIMARY );
+		primaryAction.setKind( online ? ButtonKind.DANGER : ButtonKind.SECONDARY );
+	}
+
+	private java.util.Optional<ServerEntry> openedEntry()
+	{
+		return state.recentServers().stream().filter( ServerEntry::selected ).findFirst();
+	}
+
+	/** Se puede jugar si ya esta abierto en algun sitio o si se puede arrancar aqui. */
+	private static boolean playable( ServerEntry entry )
+	{
+		boolean live = entry.world() != null && entry.world().live();
+		return live ? entry.world().mine() || entry.world().joinable() : entry.kind() == Kind.LOCAL;
 	}
 
 	/** La pregunta de la pantalla («¿hay alguien jugando?») contestada en su primera linea, con cifras. */
@@ -1461,6 +1514,10 @@ public final class MinecraftDashboard extends JPanel
 		networkAddress.setText( valueOr( state.joinAddress(), "—" ) );
 		networkPort.setText( state.port() );
 		networkNameValue.setText( state.networkName() );
+		// Quien no ha puesto nombre a la red no juega por VPN: esas dos lineas le sobran
+		boolean usesVpn = !DEFAULT_NETWORK.equals( state.networkName() ) && !"—".equals( state.networkName() );
+		vpnAddressRow.setVisible( usesVpn );
+		vpnNameRow.setVisible( usesVpn );
 	}
 
 	private void updateSettings()
@@ -1500,6 +1557,8 @@ public final class MinecraftDashboard extends JPanel
 	{
 		boolean busy = state.phase().isBusy();
 		boolean idle = worldIdle();
+		playAction.setVisible( state.serverLoaded() );
+		playAction.setEnabled( !busy && openedEntry().filter( MinecraftDashboard::playable ).isPresent() );
 		primaryAction.setVisible( state.serverLoaded() );
 		primaryAction.setEnabled( state.serverLoaded() && !busy && state.phase() != Phase.REMOTE_HOST );
 		scanButton.setEnabled( !busy );
@@ -1675,8 +1734,8 @@ public final class MinecraftDashboard extends JPanel
 	{
 		if( entry.kind() == Kind.INVITATION )
 			return Ui.button( tr( "Accept" ), ButtonKind.PRIMARY, () -> actions.acceptInvitation( entry ) );
-		if( entry.world() != null && entry.world().joinable() )
-			return Ui.button( tr( "Play" ), ButtonKind.PRIMARY, () -> actions.playWorld( entry ) );
+		if( playable( entry ) )
+			return Ui.button( tr( "Play" ), isLive( entry ) ? ButtonKind.PRIMARY : ButtonKind.SECONDARY, () -> actions.playWorld( entry ) );
 		if( entry.remoteOnly() )
 			return Ui.button( tr( "Download" ), ButtonKind.SECONDARY, () -> actions.downloadWorld( entry ) );
 		return Ui.button( tr( "Enter" ), ButtonKind.SECONDARY, () -> openWorld( entry ) );
@@ -1692,10 +1751,14 @@ public final class MinecraftDashboard extends JPanel
 			menu.add( Ui.item( tr( "Download to this computer" ), () -> actions.downloadWorld( entry ) ) );
 		if( world != null )
 		{
-			menu.add( Ui.item( tr( "Play" ), () -> actions.playWorld( entry ) ) ).setEnabled( joinable );
 			menu.add( Ui.item( tr( "Copy address" ), () -> copyToClipboard( world.address() ) ) ).setEnabled( joinable );
 			// Avisa al grupo por GitHub: «quiero jugar aqui, ¿alguien lo abre?»
 			menu.add( Ui.item( tr( "Tell the others I want to play" ), () -> actions.wantToPlay( entry ) ) ).setEnabled( !world.live() );
+		}
+		if( entry.remoteOnly() )
+		{
+			menu.addSeparator();
+			menu.add( Ui.item( tr( "Hide from this list" ), () -> actions.hideWorld( entry ) ) );
 		}
 	}
 
