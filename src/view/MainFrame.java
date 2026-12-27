@@ -1341,7 +1341,16 @@ public final class MainFrame
 		{
 			String repo = repoFullNameForPath( entry.path() );
 			MinecraftDashboard.ServerEntry enriched = entry;
-			if( repo != null )
+			// El mundo que corre en esta maquina esta abierto lo sepa GitHub o no: sin
+			// sesion, el escaner no contesta y la lista lo daba por libre
+			if( entry.selected() && serverIsOn )
+			{
+				if( repo != null )
+					coveredRepos.add( repo );
+				enriched = new MinecraftDashboard.ServerEntry( entry.name(), entry.path(), entry.loader(), entry.kind(),
+						true, hostedHere( Path.of( entry.path() ) ), null, null );
+			}
+			else if( repo != null )
 			{
 				coveredRepos.add( repo );
 				var status = worldStatusScanner.statusOf( repo ).orElse( null );
@@ -1382,6 +1391,16 @@ public final class MainFrame
 					null, Kind.INVITATION, false, null, invitation.inviter(), invitation.id() ) );
 		}
 		return decorated;
+	}
+
+	/** El mundo abierto en esta maquina, con lo que ya se sabe sin preguntar a GitHub. */
+	private MinecraftDashboard.World hostedHere( Path server )
+	{
+		PlayerPresenceTracker.Snapshot presence = playerPresence.snapshot();
+		PlayitAgentFile agent                   = PlayitAgentFile.load( server );
+		String address                          = agent != null && agent.enabled ? agent.tunnel_address : null;
+		return new MinecraftDashboard.World( true, true, quietNickname(), presence.onlineCount(), presence.maxPlayers(),
+				ForgeUtils.getMinecraftVersion( server ), address );
 	}
 
 	private static String worldNameOf( String repoFullName )
