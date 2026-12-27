@@ -290,7 +290,7 @@ public final class ModCatalog
 	}
 
 	/** Lo que impide que esos mods arranquen juntos, contado para la persona. */
-	private static List<String> problems( List<ModJar> together )
+	static List<String> problems( List<ModJar> together )
 	{
 		List<String> result     = new ArrayList<>();
 		Map<String, String> all = new LinkedHashMap<>();

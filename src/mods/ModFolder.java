@@ -66,7 +66,9 @@ public final class ModFolder
 	{
 		if( installed.enabled() == enabled )
 			return;
-		if( !enabled )
+		if( enabled )
+			refuseIfAlone( installed );
+		else
 			refuseIfNeeded( installed );
 		String name = installed.file().getFileName().toString();
 		String next = enabled ? name.substring( 0, name.length() - DISABLED.length() ) : name + DISABLED;
@@ -116,6 +118,18 @@ public final class ModFolder
 				Files.move( aside, replaced.file(), StandardCopyOption.REPLACE_EXISTING );
 			throw failure;
 		}
+	}
+
+	/** Encender un mod sin la libreria que pide, o junto a otro incompatible, deja el juego sin arrancar. */
+	private void refuseIfAlone( Installed entering ) throws IOException
+	{
+		List<ModJar> before = new ArrayList<>( list().stream().filter( Installed::enabled ).map( Installed::mod ).toList() );
+		List<ModJar> after  = new ArrayList<>( before );
+		after.add( entering.mod() );
+		List<String> problems = ModCatalog.problems( after );
+		problems.removeAll( ModCatalog.problems( before ) );
+		if( !problems.isEmpty() )
+			throw new ModException( problems.getFirst() );
 	}
 
 	/** Quitar una libreria que otro usa deja el juego sin arrancar: se dice quien la necesita. */

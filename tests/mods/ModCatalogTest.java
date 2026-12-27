@@ -139,6 +139,10 @@ class ModCatalogTest
 		folder.setEnabled( inventory, false );
 		folder.setEnabled( library, false );
 		assertTrue( folder.list().stream().noneMatch( ModFolder.Installed::enabled ) );
+
+		// Y encender el mod sin su libreria dejaria el juego sin arrancar
+		ModFolder.Installed off = folder.list().stream().filter( one -> one.mod().id().equals( "inventory" ) ).findFirst().orElseThrow();
+		assertThrows( ModException.class, () -> folder.setEnabled( off, true ) );
 	}
 
 	@Test
