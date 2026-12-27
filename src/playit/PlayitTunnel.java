@@ -1,5 +1,7 @@
 package playit;
 
+import static app.Texts.tr;
+
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -149,7 +151,7 @@ public final class PlayitTunnel
 						}
 						case UserRejected ->
 						{
-							return new ClaimOutcome( null, "The claim was rejected on playit.gg" );
+							return new ClaimOutcome( null, tr( "it was rejected" ) );
 						}
 						default ->
 						{
@@ -169,10 +171,10 @@ public final class PlayitTunnel
 			catch( InterruptedException interrupted )
 			{
 				Thread.currentThread().interrupt();
-				return new ClaimOutcome( null, "Claim wait interrupted" );
+				return new ClaimOutcome( null, tr( "the wait was interrupted" ) );
 			}
 		}
-		return new ClaimOutcome( null, "Nobody approved the claim on playit.gg (timed out)" );
+		return new ClaimOutcome( null, tr( "nobody approved it in time" ) );
 	}
 
 	/** True when the secret authenticates against the playit API. */
@@ -241,7 +243,7 @@ public final class PlayitTunnel
 				return existing;
 
 			api.v1TunnelsCreate( new ReqTunnelsCreateV1(
-					"P2PMSS",
+					"Endershare",
 					new TunnelProtocol.TunnelTypeDetail( TunnelType.MinecraftJava ),
 					new AccountTunnelOriginCreate.Agent( new AgentOrigin( agentId, new AgentTunnelConfig() ) ),
 					new CreateTunnelEndpoint.Region( new UseAllocRegion( PlayitNetwork.Global, null ) ),
@@ -316,7 +318,7 @@ public final class PlayitTunnel
 			return;
 		running = true;
 		phase = Phase.CONNECTING;
-		worker = new Thread( this::runWorker, "p2pmss-playit-tunnel" );
+		worker = new Thread( this::runWorker, "endershare-playit-tunnel" );
 		worker.setDaemon( true );
 		worker.start();
 	}
@@ -346,14 +348,14 @@ public final class PlayitTunnel
 		try
 		{
 			publicAddress = ensureTunnel( secretKey );
-			activity.accept( "Public URL online: " + publicAddress );
+			activity.accept( tr( "Public address ready: {0}", publicAddress ) );
 		}
 		catch( IOException failure )
 		{
 			phase = failure.getMessage() != null && failure.getMessage().contains( "invalid authentication" )
 					? Phase.INVALID_AUTH
 					: Phase.ERROR;
-			activity.accept( "Public URL unavailable: " + failure.getMessage() );
+			activity.accept( tr( "The public address does not work: {0}", failure.getMessage() ) );
 			if( phase == Phase.INVALID_AUTH )
 				return;
 		}
@@ -371,11 +373,11 @@ public final class PlayitTunnel
 					try
 					{
 						publicAddress = ensureTunnel( secretKey );
-						activity.accept( "Public URL online: " + publicAddress );
+						activity.accept( tr( "Public address ready: {0}", publicAddress ) );
 					}
 					catch( IOException stillFailing )
 					{
-						activity.accept( "Public URL still unavailable: " + stillFailing.getMessage() );
+						activity.accept( tr( "The public address does not work: {0}", stillFailing.getMessage() ) );
 					}
 				}
 
@@ -418,7 +420,7 @@ public final class PlayitTunnel
 				if( failure.getMessage() != null && failure.getMessage().contains( "invalid authentication" ) )
 				{
 					phase = Phase.INVALID_AUTH;
-					activity.accept( "Public URL stopped: playit rejected the stored secret" );
+					activity.accept( tr( "playit.gg no longer accepts the saved key. Turn the public address off and on in Settings" ) );
 					return;
 				}
 				phase = Phase.ERROR;

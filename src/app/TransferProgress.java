@@ -72,13 +72,13 @@ public final class TransferProgress
 		@Override
 		public void start( int totalTasks )
 		{
-			publish( title, "Starting…", -1 );
+			publish( title, "", -1 );
 		}
 
 		@Override
 		public void beginTask( String taskTitle, int total )
 		{
-			task = taskTitle == null ? "" : taskTitle;
+			task = taskTitle == null ? "" : stepName( taskTitle );
 			totalWork = total;
 			completed = 0;
 			lastPublishMillis = 0;
@@ -110,6 +110,19 @@ public final class TransferProgress
 		public void showDuration( boolean enabled )
 		{
 			// La duracion la enseña la propia interfaz si hace falta
+		}
+
+		/** Los pasos de git en llano; el detalle que solo le sirve a git («remote: …») no se enseña. */
+		private static String stepName( String gitTask )
+		{
+			String lowered = gitTask.toLowerCase( java.util.Locale.ROOT );
+			if( lowered.startsWith( "receiving" ) )
+				return Texts.tr( "receiving" );
+			if( lowered.startsWith( "resolving" ) || lowered.startsWith( "checking out" ) || lowered.startsWith( "updating" ) )
+				return Texts.tr( "putting files in place" );
+			if( lowered.startsWith( "writing" ) )
+				return Texts.tr( "sending" );
+			return Texts.tr( "getting ready" );
 		}
 
 		private void publishThrottled( boolean force )

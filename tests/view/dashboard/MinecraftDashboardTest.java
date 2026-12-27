@@ -1,502 +1,560 @@
 package view.dashboard;
 
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.Test;
-
-import javax.swing.JScrollPane;
-import javax.swing.JButton;
-import javax.swing.JTextArea;
-import javax.swing.SwingUtilities;
-import java.awt.Component;
-import java.awt.Container;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import app.UiSettings;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import view.dashboard.MinecraftDashboard.Actions;
+import view.dashboard.MinecraftDashboard.Kind;
+import view.dashboard.MinecraftDashboard.Page;
+import view.dashboard.MinecraftDashboard.Phase;
+import view.dashboard.MinecraftDashboard.ServerEntry;
+import view.dashboard.MinecraftDashboard.SettingsDraft;
+import view.dashboard.MinecraftDashboard.State;
+import view.dashboard.MinecraftDashboard.World;
+
+import javax.swing.JButton;
+import javax.swing.JLabel;
+import javax.swing.JMenuItem;
+import javax.swing.JPopupMenu;
+import javax.swing.SwingUtilities;
+import javax.swing.text.JTextComponent;
+import java.awt.Component;
+import java.awt.Container;
+import java.awt.Dimension;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+/** La interfaz con estados de mentira: lo que se lee, lo que se puede pulsar y lo que pide al controlador. */
 class MinecraftDashboardTest
 {
+	private static final World FREE = World.free();
+	private static final World LIVE = new World( true, false, "Vikkavv", 2, 4, "1.19", "farm.ply.gg:123" );
+
+	@TempDir
+	Path dataDirectory;
+
+	/** Lo que la interfaz ha pedido, en orden: «accion:argumento». */
+	private final List<String> asked = new ArrayList<>();
+	private SettingsDraft saved;
+
 	@BeforeAll
 	static void installTheme() throws Exception
 	{
 		SwingUtilities.invokeAndWait( DashboardTheme::install );
 	}
 
-	@Test
-	void rendersAnOperationalServerStateWithoutInventingTelemetry() throws Exception
+	@BeforeEach
+	void isolatePreferences()
 	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () ->
-		{
-			MinecraftDashboard dashboard = new MinecraftDashboard( new MinecraftDashboard.Actions()
-			{
-			} );
-			dashboard.setState( onlineState() );
-			reference.set( dashboard );
-		} );
+		System.setProperty( "endershare.dataDirectory", dataDirectory.toString() );
+	}
 
-		MinecraftDashboard dashboard = reference.get();
-		assertNotNull( dashboard );
-		assertEquals( MinecraftDashboard.Phase.ONLINE, dashboard.state().phase() );
-		assertEquals( "STOP SERVER", dashboard.primaryActionButton().getText() );
-		assertTrue( dashboard.primaryActionButton().isEnabled() );
+	@AfterEach
+	void backToEnglish()
+	{
+		UiSettings.setLanguage( UiSettings.Language.ENGLISH );
+		System.clearProperty( "endershare.dataDirectory" );
+	}
+
+	// ---- El mundo abierto ---------------------------------------------------
+
+	@Test
+	void runningWorldShowsItsRealFiguresAndTheAddressToJoin() throws Exception
+	{
+		MinecraftDashboard dashboard = open( state( Phase.ONLINE ).players( List.of( "Alex", "Steve" ) ).address( "farm.ply.gg:123" ) );
+		show( dashboard, Page.OVERVIEW );
+		String text = visibleText( dashboard );
+		assertTrue( text.contains( "2 of 20" ), text );
+		assertTrue( text.contains( "farm.ply.gg:123" ), text );
+		assertTrue( text.contains( "Alex" ) && text.contains( "Steve" ), text );
+		assertEquals( "Stop world", dashboard.primaryActionButton().getText() );
 		assertTrue( dashboard.commandInput().isEnabled() );
-		assertEquals( "player-one/minecraft-friends", dashboard.state().repository() );
-		assertEquals( "—", dashboard.state().hostAddress(), "Unknown values must remain explicit instead of using fake metrics" );
 	}
 
 	@Test
-	void disablesUnsafeActionsWhileSyncingOrWhenARemoteHostIsActive() throws Exception
+	void unknownValuesStayExplicitInsteadOfBecomingZero() throws Exception
 	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () -> reference.set( new MinecraftDashboard( new MinecraftDashboard.Actions()
-		{
-		} ) ) );
-		MinecraftDashboard dashboard = reference.get();
-
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateFor( MinecraftDashboard.Phase.SYNCING ) ) );
-		assertFalse( dashboard.primaryActionButton().isEnabled() );
-		assertEquals( "SYNCING", dashboard.primaryActionButton().getText() );
-
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateFor( MinecraftDashboard.Phase.REMOTE_HOST ) ) );
-		assertFalse( dashboard.primaryActionButton().isEnabled() );
-		assertEquals( "REMOTE HOST", dashboard.state().phase().label() );
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ) );
+		show( dashboard, Page.OVERVIEW );
+		String text = visibleText( dashboard );
+		assertTrue( text.contains( "—" ), text );
+		assertFalse( text.contains( "0 of 20" ), "Un mundo parado no tiene «0 jugadores»: no se sabe\n" + text );
 	}
 
 	@Test
-	void delegatesPrimaryAndConsoleActionsToTheOperationalController() throws Exception
+	void worldCannotBeStartedWhileBusyOrOpenElsewhere() throws Exception
 	{
-		AtomicInteger toggles = new AtomicInteger();
-		AtomicReference<String> command = new AtomicReference<>();
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
+		MinecraftDashboard dashboard = open( state( Phase.SYNCING ) );
+		assertFalse( dashboard.primaryActionButton().isEnabled() );
+		assertEquals( "Syncing", dashboard.primaryActionButton().getText() );
+		update( dashboard, state( Phase.REMOTE_HOST ) );
+		assertFalse( dashboard.primaryActionButton().isEnabled() );
+	}
 
+	@Test
+	void startAndConsoleCommandsReachTheController() throws Exception
+	{
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ) );
+		SwingUtilities.invokeAndWait( dashboard.primaryActionButton()::doClick );
+		update( dashboard, state( Phase.ONLINE ) );
 		SwingUtilities.invokeAndWait( () ->
 		{
-			MinecraftDashboard dashboard = new MinecraftDashboard( new MinecraftDashboard.Actions()
-			{
-				@Override
-				public void toggleServer()
-				{
-					toggles.incrementAndGet();
-				}
-
-				@Override
-				public void sendCommand( String value )
-				{
-					command.set( value );
-				}
-			} );
-			dashboard.setState( stateFor( MinecraftDashboard.Phase.OFFLINE ) );
-			reference.set( dashboard );
-		} );
-
-		MinecraftDashboard dashboard = reference.get();
-		SwingUtilities.invokeAndWait( () ->
-		{
-			dashboard.primaryActionButton().doClick();
-			dashboard.setState( onlineState() );
 			dashboard.commandInput().setText( "list" );
 			dashboard.commandInput().postActionEvent();
 		} );
-
-		assertEquals( 1, toggles.get() );
-		assertEquals( "list", command.get() );
+		assertEquals( List.of( "toggle", "command:list" ), asked );
 		assertEquals( "", dashboard.commandInput().getText() );
 	}
 
 	@Test
-	void copiesServerListsAndSupportsDeterministicNavigation() throws Exception
+	void worldPagesExistOnlyWithAWorldOpen() throws Exception
 	{
-		List<MinecraftDashboard.ServerEntry> mutable = new ArrayList<>();
-		mutable.add( new MinecraftDashboard.ServerEntry( "one", "/tmp/one", "FORGE READY", true ) );
-		MinecraftDashboard.State state = new MinecraftDashboard.State( false, MinecraftDashboard.Phase.NO_SERVER,
-				null, null, null, null, null, null, null, null,
-				false, false, false, null, null, null, null, null, mutable );
-		mutable.clear();
-		assertEquals( 1, state.recentServers().size() );
-
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () ->
-		{
-			MinecraftDashboard dashboard = new MinecraftDashboard( new MinecraftDashboard.Actions()
-			{
-			} );
-			dashboard.showPage( MinecraftDashboard.Page.BACKUPS );
-			reference.set( dashboard );
-		} );
-		assertEquals( MinecraftDashboard.Page.BACKUPS, reference.get().activePage() );
-	}
-
-	@Test
-	void emptyStateUsesOnboardingAndHidesMeaninglessServerControls() throws Exception
-	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () -> reference.set( new MinecraftDashboard( new MinecraftDashboard.Actions()
-		{
-		} ) ) );
-
-		MinecraftDashboard dashboard = reference.get();
-		assertFalse( dashboard.state().serverLoaded() );
-		assertEquals( MinecraftDashboard.Phase.NO_SERVER, dashboard.state().phase() );
-		assertFalse( dashboard.primaryActionButton().isVisible() );
+		MinecraftDashboard dashboard = open( State.empty( List.of() ) );
+		assertTrue( dashboard.navigationButtonVisible( Page.SERVERS ) );
+		assertTrue( dashboard.navigationButtonVisible( Page.PREFERENCES ) );
+		assertFalse( dashboard.navigationButtonVisible( Page.CONSOLE ) );
 		assertFalse( dashboard.commandInput().isEnabled() );
+
+		update( dashboard, state( Phase.OFFLINE ) );
+		assertTrue( dashboard.navigationButtonVisible( Page.CONSOLE ) );
+		assertEquals( "minecraft-friends", dashboard.serverNavHeaderText() );
 	}
 
 	@Test
-	void onboardingViewportsRemainDarkWhenTheWindowIsTallerThanTheirContent() throws Exception
+	void failedCopyIsToldInItsOwnBannerWithTheWayOut() throws Exception
 	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () ->
-		{
-			MinecraftDashboard dashboard = new MinecraftDashboard( new MinecraftDashboard.Actions()
-			{
-			} );
-			dashboard.setSize( 1280, 1200 );
-			dashboard.doLayout();
-			reference.set( dashboard );
-		} );
+		MinecraftDashboard dashboard = open( state( Phase.ERROR ).sync( "FAILED" ).error( "GitHub said no" ) );
+		show( dashboard, Page.OVERVIEW );
+		assertTrue( visibleText( dashboard ).contains( "GitHub said no" ) );
+		click( dashboard, "Retry the copy" );
+		assertEquals( List.of( "createRepository" ), asked );
+	}
 
-		List<JScrollPane> scrollPanes = new ArrayList<>();
-		collectScrollPanes( reference.get(), scrollPanes );
-		assertFalse( scrollPanes.isEmpty() );
-		for( JScrollPane scrollPane : scrollPanes )
-		{
-			int brightestChannel = Math.max( scrollPane.getViewport().getBackground().getRed(),
-					Math.max( scrollPane.getViewport().getBackground().getGreen(),
-							scrollPane.getViewport().getBackground().getBlue() ) );
-			assertTrue( brightestChannel < 64, "A dashboard viewport must never expose a light default background" );
-		}
+	// ---- La lista de mundos -------------------------------------------------
+
+	@Test
+	void eachRowOffersTheOneThingToDoWithIt() throws Exception
+	{
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ).worlds( List.of(
+				remote( "remote", Kind.OWN_REMOTE, FREE ),
+				new ServerEntry( "local", "/tmp/local", "Fabric", false ),
+				remote( "live", Kind.SHARED_REMOTE, LIVE ),
+				new ServerEntry( "invited", "Vikkavv/invited", null, Kind.INVITATION, false, null, "Vikkavv", 7L ) ) ) );
+		// Primero lo que pide algo, luego lo que se puede jugar ya; GitHub, al final
+		assertEquals( List.of( "Accept", "Play", "Enter", "Download" ), rowButtons( dashboard ) );
+		String text = visibleText( dashboard.worldsList() );
+		assertTrue( text.contains( "Vikkavv, 2 of 4" ), text );
+		assertTrue( text.contains( "Invited by Vikkavv" ), text );
+
+		for( String action : List.of( "Accept", "Play", "Enter", "Download" ) )
+			click( dashboard.worldsList(), action );
+		assertEquals( List.of( "accept:invited", "play:live", "select:/tmp/local", "download:remote" ), asked );
 	}
 
 	@Test
-	void rendersConnectedPlayerNamesFromTheOperationalState() throws Exception
+	void aLiveWorldWithoutAddressDoesNotPromiseToLetYouIn() throws Exception
 	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () ->
-		{
-			MinecraftDashboard dashboard = new MinecraftDashboard( new MinecraftDashboard.Actions()
-			{
-			} );
-			dashboard.setState( onlineStateWithPlayers() );
-			reference.set( dashboard );
-		} );
-
-		List<JTextArea> textAreas = new ArrayList<>();
-		collectTextAreas( reference.get(), textAreas );
-		assertEquals( List.of( "Alex", "Steve" ), reference.get().state().connectedPlayers() );
-		assertTrue( textAreas.stream().anyMatch( area -> area.getText().contains( "Alex" ) && area.getText().contains( "Steve" ) ) );
+		World noAddress = new World( true, false, "Vikkavv", -1, -1, null, null );
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ).worlds( List.of( remote( "live", Kind.SHARED_REMOTE, noAddress ) ) ) );
+		assertEquals( List.of( "Download" ), rowButtons( dashboard ) );
+		assertFalse( menuItem( dashboard, remote( "live", Kind.SHARED_REMOTE, noAddress ), "Copy address" ).isEnabled() );
 	}
 
 	@Test
-	void delegatesImportAndPullAndDisablesBothWhileOnline() throws Exception
+	void theRestOfTheActionsAreInTheRowMenu() throws Exception
 	{
-		AtomicInteger imports = new AtomicInteger();
-		AtomicInteger pulls = new AtomicInteger();
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () ->
-		{
-			MinecraftDashboard dashboard = new MinecraftDashboard( new MinecraftDashboard.Actions()
-			{
-				@Override
-				public void importWorld()
-				{
-					imports.incrementAndGet();
-				}
-				@Override
-				public void syncNow()
-				{
-					pulls.incrementAndGet();
-				}
-			} );
-			dashboard.setState( stateFor( MinecraftDashboard.Phase.OFFLINE ) );
-			reference.set( dashboard );
-		} );
-
-		List<JButton> buttons = new ArrayList<>();
-		collectButtons( reference.get(), buttons );
-		JButton importButton = buttons.stream().filter( button -> "IMPORT WORLD".equals( button.getText() ) ).findFirst().orElseThrow();
-		JButton pullButton = buttons.stream().filter( button -> "PULL WORLD".equals( button.getText() ) ).findFirst().orElseThrow();
-		assertTrue( importButton.isEnabled() );
-		assertTrue( pullButton.isEnabled() );
-		SwingUtilities.invokeAndWait( () ->
-		{
-			importButton.doClick();
-			pullButton.doClick();
-			reference.get().setState( onlineStateWithPlayers() );
-		} );
-		assertEquals( 1, imports.get() );
-		assertEquals( 1, pulls.get() );
-		assertFalse( importButton.isEnabled() );
-		assertFalse( pullButton.isEnabled() );
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ) );
+		ServerEntry free = remote( "remote", Kind.OWN_REMOTE, FREE );
+		JMenuItem want = menuItem( dashboard, free, "Tell the others I want to play" );
+		assertTrue( want.isEnabled() );
+		SwingUtilities.invokeAndWait( want::doClick );
+		assertEquals( List.of( "want:remote" ), asked );
+		assertFalse( menuItem( dashboard, remote( "live", Kind.OWN_REMOTE, LIVE ), "Tell the others I want to play" ).isEnabled() );
 	}
 
 	@Test
-	void validatesAndDelegatesInlineSettingsAndLocksThemOnline() throws Exception
+	void rowsAreReusedWhileTheListDoesNotChange() throws Exception
 	{
-		AtomicReference<MinecraftDashboard.SettingsDraft> saved = new AtomicReference<>();
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
+		List<ServerEntry> worlds = List.of( new ServerEntry( "one", "/tmp/one", "Fabric", true ) );
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ).worlds( worlds ) );
+		Component first = dashboard.worldsList().getComponent( 0 );
+		update( dashboard, state( Phase.OFFLINE ).worlds( worlds ) );
+		assertSame( first, dashboard.worldsList().getComponent( 0 ) );
+		update( dashboard, state( Phase.OFFLINE ).worlds( List.of( worlds.get( 0 ), new ServerEntry( "two", "/tmp/two", "Forge", false ) ) ) );
+		assertNotEquals( first, dashboard.worldsList().getComponent( 0 ) );
+	}
+
+	@Test
+	void whoeverArrivesNewSeesTheThreeWaysToGetAWorld() throws Exception
+	{
+		MinecraftDashboard dashboard = open( State.empty( List.of() ) );
+		for( String way : List.of( "Create", "Open folder", "Sign in" ) )
+			click( dashboard.worldsList(), way );
+		assertEquals( List.of( "create", "open", "signIn" ), asked );
+	}
+
+	// ---- Ajustes ------------------------------------------------------------
+
+	@Test
+	void settingsAreValidatedAndSavedAndLockedWhileRunning() throws Exception
+	{
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ) );
 		SwingUtilities.invokeAndWait( () ->
 		{
-			MinecraftDashboard dashboard = new MinecraftDashboard( new MinecraftDashboard.Actions()
-			{
-				@Override
-				public void saveServerSettings( MinecraftDashboard.SettingsDraft settings )
-				{
-					saved.set( settings );
-				}
-			} );
-			dashboard.setState( stateFor( MinecraftDashboard.Phase.OFFLINE ) );
-			reference.set( dashboard );
+			dashboard.showAutoSave( 30 * 60 );
+			dashboard.settingsPortInput().setText( "99999" );
+			dashboard.saveSettingsButton().doClick();
 		} );
-
-		MinecraftDashboard dashboard = reference.get();
+		assertEquals( null, saved, "Un puerto imposible no puede llegar al controlador" );
 		SwingUtilities.invokeAndWait( () ->
 		{
 			dashboard.settingsNetworkInput().setText( "friends-vpn" );
 			dashboard.settingsPortInput().setText( "25570" );
-			dashboard.settingsRamInput().setText( "2G" );
+			dashboard.settingsRamInput().setText( "2g" );
 			dashboard.settingsMaxPlayersInput().setText( "12" );
-			assertTrue( dashboard.saveSettingsButton().isEnabled() );
 			dashboard.saveSettingsButton().doClick();
 		} );
-		assertEquals( new MinecraftDashboard.SettingsDraft( "friends-vpn", 25570, "2G", 12, false ), saved.get() );
+		assertEquals( new SettingsDraft( "friends-vpn", 25570, "2G", 12, 30 * 60, false ), saved );
 
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( onlineState() ) );
+		update( dashboard, state( Phase.ONLINE ) );
 		assertFalse( dashboard.settingsPortInput().isEnabled() );
 		assertFalse( dashboard.saveSettingsButton().isEnabled() );
 	}
 
-	private static void collectScrollPanes( Component component, List<JScrollPane> result )
+	@Test
+	void unsavedEditsSurviveARefreshButNeverMoveToAnotherWorld() throws Exception
 	{
-		if( component instanceof JScrollPane scrollPane )
-			result.add( scrollPane );
-		if( component instanceof Container container )
-		{
-			for( Component child : container.getComponents() )
-				collectScrollPanes( child, result );
-		}
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ) );
+		SwingUtilities.invokeAndWait( () -> dashboard.settingsPortInput().setText( "30000" ) );
+		update( dashboard, state( Phase.OFFLINE ) );
+		assertEquals( "30000", dashboard.settingsPortInput().getText() );
+
+		update( dashboard, state( Phase.OFFLINE ).path( "/servers/other" ) );
+		assertEquals( "25565", dashboard.settingsPortInput().getText() );
+		assertFalse( dashboard.saveSettingsButton().isEnabled() );
 	}
 
-	private static void collectTextAreas( Component component, List<JTextArea> result )
-	{
-		if( component instanceof JTextArea textArea )
-			result.add( textArea );
-		if( component instanceof Container container )
-		{
-			for( Component child : container.getComponents() )
-				collectTextAreas( child, result );
-		}
-	}
-
-	private static void collectButtons( Component component, List<JButton> result )
-	{
-		if( component instanceof JButton button )
-			result.add( button );
-		if( component instanceof Container container )
-		{
-			for( Component child : container.getComponents() )
-				collectButtons( child, result );
-		}
-	}
-
-	private static MinecraftDashboard.State onlineState()
-	{
-		return new MinecraftDashboard.State( true, MinecraftDashboard.Phase.ONLINE, "Forge is accepting players",
-				"minecraft-friends", "/servers/minecraft-friends", "—", "25565", "4G",
-				"friends-vpn", "FORGE / JAVA 21", true, true, true, "player-one",
-				"player-one/minecraft-friends", "UP TO DATE", "JUST NOW", "", List.of() );
-	}
-
-	private static MinecraftDashboard.State onlineStateWithPlayers()
-	{
-		return new MinecraftDashboard.State( true, MinecraftDashboard.Phase.ONLINE, "Forge is accepting players",
-				"minecraft-friends", "/servers/minecraft-friends", "LOCAL PROCESS", "25565", "4G",
-				"friends-vpn", "FORGE / JAVA 21", List.of( "Alex", "Steve" ), 2, 20,
-				true, true, true, "player-one", "player-one/minecraft-friends",
-				"UP TO DATE", "JUST NOW", "", List.of() );
-	}
-
-	private static MinecraftDashboard.State stateFor( MinecraftDashboard.Phase phase )
-	{
-		return stateWithServers( phase, List.of() );
-	}
-
-	private static MinecraftDashboard.State stateWithServers( MinecraftDashboard.Phase phase,
-			List<MinecraftDashboard.ServerEntry> servers )
-	{
-		return new MinecraftDashboard.State( true, phase, phase.label(), "minecraft-friends",
-				"/servers/minecraft-friends", phase == MinecraftDashboard.Phase.REMOTE_HOST ? "100.64.0.8" : "—",
-				"25565", "4G", "friends-vpn", "FORGE / JAVA 21", true, true, true,
-				"player-one", "player-one/minecraft-friends", "UP TO DATE", "JUST NOW", "", servers );
-	}
-
-	private static Component[] serversListChildren( MinecraftDashboard dashboard ) throws Exception
-	{
-		java.lang.reflect.Field field = MinecraftDashboard.class.getDeclaredField( "serversList" );
-		field.setAccessible( true );
-		return ((Container) field.get( dashboard )).getComponents();
-	}
+	// ---- Idioma, tema y reparto ---------------------------------------------
 
 	@Test
-	void reusesServerRowsWhenTheListDidNotChange() throws Exception
+	void changingLanguageRewritesEverythingAndKeepsWhatWasGoingOn() throws Exception
 	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () -> reference.set( new MinecraftDashboard( new MinecraftDashboard.Actions()
-		{
-		} ) ) );
-		MinecraftDashboard dashboard = reference.get();
-
-		List<MinecraftDashboard.ServerEntry> servers = List
-				.of( new MinecraftDashboard.ServerEntry( "one", "/tmp/one", "FABRIC READY", true ) );
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateWithServers( MinecraftDashboard.Phase.OFFLINE, servers ) ) );
-		Component[] first = serversListChildren( dashboard );
-		assertTrue( first.length > 0 );
-
-		// Mismo listado: las filas NO se reconstruyen (misma instancia de componente)
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateWithServers( MinecraftDashboard.Phase.OFFLINE, servers ) ) );
-		Component[] second = serversListChildren( dashboard );
-		assertEquals( first.length, second.length );
-		assertTrue( first[0] == second[0] );
-
-		// Listado distinto: ahora sí se rehace
-		List<MinecraftDashboard.ServerEntry> changed = List.of(
-				new MinecraftDashboard.ServerEntry( "one", "/tmp/one", "FABRIC READY", true ),
-				new MinecraftDashboard.ServerEntry( "two", "/tmp/two", "FORGE READY", false ) );
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateWithServers( MinecraftDashboard.Phase.OFFLINE, changed ) ) );
-		assertTrue( serversListChildren( dashboard ).length > second.length );
-	}
-
-	@Test
-	void worldStatusAndConnectAddressRenderOnServerRows() throws Exception
-	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () -> reference.set( new MinecraftDashboard( new MinecraftDashboard.Actions()
-		{
-		} ) ) );
-		MinecraftDashboard dashboard = reference.get();
-
-		// Un mundo vivo con direccion publicada y un mundo suscrito sin copia local
-		List<MinecraftDashboard.ServerEntry> servers = List.of(
-				new MinecraftDashboard.ServerEntry( "farmland", "/tmp/farm", "FABRIC READY", false,
-						"LIVE · Vikkavv hosting · 2/4 · MC 1.19", "farm.ply.gg:123", false ),
-				new MinecraftDashboard.ServerEntry( "otro_mundo", "DCV05/otro_mundo", "REMOTE WORLD", false,
-						"FREE TO HOST", null, true ) );
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateWithServers( MinecraftDashboard.Phase.OFFLINE, servers ) ) );
-
-		String rendered = renderedText( serversListChildren( dashboard ) );
-		assertTrue( rendered.contains( "LIVE · Vikkavv hosting · 2/4 · MC 1.19" ) );
-		assertTrue( rendered.contains( "COPY IP" ) );
-		assertTrue( rendered.contains( "FREE TO HOST" ) );
-		// La direccion se ve como texto en la propia fila del tablero
-		assertTrue( rendered.contains( "farm.ply.gg:123" ) );
-		// El boton de entrar existe en AMBAS filas: en la del mundo libre sale
-		// deshabilitado, pero visible — escondido no lo encontraba nadie
-		assertEquals( 1, rendered.split( "\nJOIN\n", -1 ).length - 1 );
-		assertEquals( 1, rendered.split( "\nPLAY\n", -1 ).length - 1 );
-		// Solo el server local ofrece OPEN: el mundo remoto sin clonar no tiene
-		// carpeta que abrir, asi que de dos filas sale UN solo boton OPEN
-		assertEquals( 1, rendered.split( "\nOPEN\n", -1 ).length - 1 );
-	}
-
-	@Test
-	void serverWorkspacePagesAppearOnlyAfterEnteringAServer() throws Exception
-	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () -> reference.set( new MinecraftDashboard( new MinecraftDashboard.Actions()
-		{
-		} ) ) );
-		MinecraftDashboard dashboard = reference.get();
-
-		// Sin server: el sidebar solo ofrece el tablero SERVERS
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateWithoutServer() ) );
-		assertTrue( dashboard.navigationButtonVisible( MinecraftDashboard.Page.SERVERS ) );
-		assertFalse( dashboard.navigationButtonVisible( MinecraftDashboard.Page.OVERVIEW ) );
-		assertFalse( dashboard.navigationButtonVisible( MinecraftDashboard.Page.CONSOLE ) );
-		assertFalse( dashboard.navigationButtonVisible( MinecraftDashboard.Page.SETTINGS ) );
-
-		// Al entrar a un server aparecen sus paginas dedicadas bajo su nombre
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateWithServers( MinecraftDashboard.Phase.OFFLINE, List.of() ) ) );
-		assertTrue( dashboard.navigationButtonVisible( MinecraftDashboard.Page.OVERVIEW ) );
-		assertTrue( dashboard.navigationButtonVisible( MinecraftDashboard.Page.CONSOLE ) );
-		assertEquals( "MINECRAFT-FRIENDS", dashboard.serverNavHeaderText() );
-	}
-
-	@Test
-	void onboardingGuideFillsTheBoardWhenThereAreNoServers() throws Exception
-	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () -> reference.set( new MinecraftDashboard( new MinecraftDashboard.Actions()
-		{
-		} ) ) );
-		MinecraftDashboard dashboard = reference.get();
-
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateWithoutServer() ) );
-		String rendered = renderedText( serversListChildren( dashboard ) );
-		assertTrue( rendered.contains( "WELCOME TO ENDERSHARE" ) );
-		assertTrue( rendered.contains( "CREATE FORGE SERVER" ) );
-		assertTrue( rendered.contains( "02 / JOIN A SHARED WORLD" ) );
-
-		// Con servers en la lista, la guia desaparece y salen las filas
-		List<MinecraftDashboard.ServerEntry> servers = List.of(
-				new MinecraftDashboard.ServerEntry( "farmland", "/tmp/farm", "FABRIC READY", false ) );
-		SwingUtilities.invokeAndWait( () -> dashboard.setState( stateWithServers( MinecraftDashboard.Phase.OFFLINE, servers ) ) );
-		String board = renderedText( serversListChildren( dashboard ) );
-		assertTrue( board.contains( "farmland" ) );
-		assertFalse( board.contains( "WELCOME TO ENDERSHARE" ) );
-	}
-
-	private static MinecraftDashboard.State stateWithoutServer()
-	{
-		return new MinecraftDashboard.State( false, MinecraftDashboard.Phase.NO_SERVER, "Open or create a server", null,
-				null, "—", "25565", "4G", "friends-vpn", "FORGE / JAVA 21", true, true, false,
-				"player-one", "", "NOT CONFIGURED", "—", "", List.of() );
-	}
-
-	@Test
-	void diagnosticsReportCarriesVersionStateAndRecentActivity() throws Exception
-	{
-		AtomicReference<MinecraftDashboard> reference = new AtomicReference<>();
-		SwingUtilities.invokeAndWait( () -> reference.set( new MinecraftDashboard( new MinecraftDashboard.Actions()
-		{
-		} ) ) );
-		MinecraftDashboard dashboard = reference.get();
-
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ) );
+		show( dashboard, Page.SETTINGS );
 		SwingUtilities.invokeAndWait( () ->
 		{
-			dashboard.setState( stateWithServers( MinecraftDashboard.Phase.OFFLINE, List.of() ) );
-			dashboard.appendActivity( "Backup confirmed on GitHub" );
+			dashboard.settingsPortInput().setText( "30000" );
+			dashboard.consoleArea().setText( "[Server] hello" );
+			UiSettings.setLanguage( UiSettings.Language.SPANISH );
+			dashboard.retranslate();
 		} );
-
-		String report = dashboard.diagnosticsReport();
-		assertTrue( report.contains( "Endershare" ) );
-		assertTrue( report.contains( "Phase: OFFLINE" ) );
-		assertTrue( report.contains( "Backup confirmed on GitHub" ) );
+		assertEquals( "Arrancar el mundo", dashboard.primaryActionButton().getText() );
+		String text = visibleText( dashboard );
+		assertTrue( text.contains( "Memoria" ) && text.contains( "Ajustes" ), text );
+		assertFalse( text.contains( "Settings" ), text );
+		assertEquals( Page.SETTINGS, dashboard.activePage() );
+		assertEquals( "30000", dashboard.settingsPortInput().getText() );
+		assertEquals( "[Server] hello", dashboard.consoleArea().getText() );
 	}
 
-	/** Aplana el texto visible (labels y botones) de un arbol de componentes. */
-	private static String renderedText( Component[] roots )
+	@Test
+	void coloursFollowTheThemeWithoutRebuildingTheWindow() throws Exception
 	{
-		StringBuilder collected = new StringBuilder();
-		for( Component root : roots )
-			collectText( root, collected );
-		return collected.toString();
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ) );
+		SwingUtilities.invokeAndWait( () -> DashboardTheme.apply( UiSettings.Theme.DARK ) );
+		assertTrue( dashboard.getBackground().getRed() < 64 );
+		SwingUtilities.invokeAndWait( () -> DashboardTheme.apply( UiSettings.Theme.LIGHT ) );
+		assertTrue( dashboard.getBackground().getRed() > 200 );
 	}
 
-	private static void collectText( Component component, StringBuilder collected )
+	@Test
+	void nothingOverlapsNorLeavesItsBoxOnTheSmallestWindow() throws Exception
 	{
-		if( component instanceof javax.swing.JLabel label )
-			collected.append( label.getText() ).append( '\n' );
-		if( component instanceof javax.swing.JButton button )
-			collected.append( button.getText() ).append( '\n' );
-		if( component instanceof java.awt.Container container )
+		for( UiSettings.Language language : UiSettings.Language.values() )
 		{
-			for( Component child : container.getComponents() )
-				collectText( child, collected );
+			UiSettings.setLanguage( language );
+			MinecraftDashboard dashboard = open( state( Phase.ONLINE ).address( "farm.ply.gg:123" ).worlds( List.of(
+					remote( "a-world-with-a-really-long-name-that-does-not-fit", Kind.SHARED_REMOTE, LIVE ),
+					new ServerEntry( "invited", "Vikkavv/invited", null, Kind.INVITATION, false, null, "Vikkavv", 7L ) ) ) );
+			for( Page page : Page.values() )
+			{
+				SwingUtilities.invokeAndWait( () ->
+				{
+					dashboard.showPage( page );
+					dashboard.setSize( new Dimension( 1000, 640 ) );
+					for( int pass = 0; pass < 3; pass++ )
+						layoutDeeply( dashboard );
+				} );
+				assertSiblingsDoNotOverlap( dashboard, language + " " + page );
+			}
+		}
+	}
+
+	@Test
+	void reportCarriesWhatIsNeededToHelpAndNoPaths() throws Exception
+	{
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE ) );
+		SwingUtilities.invokeAndWait( () -> dashboard.appendActivity( "World copied to GitHub" ) );
+		String report = dashboard.diagnosticsReport();
+		assertTrue( report.contains( "Phase: OFFLINE" ), report );
+		assertTrue( report.contains( "World copied to GitHub" ), report );
+		assertFalse( report.contains( "/servers/" ), report );
+	}
+
+	// ---- Ayudas -------------------------------------------------------------
+
+	private MinecraftDashboard open( StateBuilder builder ) throws Exception
+	{
+		return open( builder.build() );
+	}
+
+	private MinecraftDashboard open( State state ) throws Exception
+	{
+		MinecraftDashboard[] created = new MinecraftDashboard[1];
+		SwingUtilities.invokeAndWait( () ->
+		{
+			created[0] = new MinecraftDashboard( new Recorder() );
+			created[0].setState( state );
+		} );
+		return created[0];
+	}
+
+	private static void update( MinecraftDashboard dashboard, StateBuilder state ) throws Exception
+	{
+		SwingUtilities.invokeAndWait( () -> dashboard.setState( state.build() ) );
+	}
+
+	private static void show( MinecraftDashboard dashboard, Page page ) throws Exception
+	{
+		SwingUtilities.invokeAndWait( () -> dashboard.showPage( page ) );
+	}
+
+	private static ServerEntry remote( String name, Kind kind, World world )
+	{
+		return new ServerEntry( name, "Vikkavv/" + name, null, kind, false, world, null, null );
+	}
+
+	private static JMenuItem menuItem( MinecraftDashboard dashboard, ServerEntry entry, String text ) throws Exception
+	{
+		JPopupMenu menu = new JPopupMenu();
+		SwingUtilities.invokeAndWait( () -> dashboard.fillWorldMenu( menu, entry ) );
+		for( Component item : menu.getComponents() )
+		{
+			if( item instanceof JMenuItem option && text.equals( option.getText() ) )
+				return option;
+		}
+		throw new AssertionError( "No esta en el menu: " + text );
+	}
+
+	private static List<String> rowButtons( MinecraftDashboard dashboard )
+	{
+		return visible( dashboard.worldsList(), JButton.class ).stream().map( JButton::getText ).filter( text -> !text.isEmpty() ).toList();
+	}
+
+	private static void click( Container root, String text ) throws Exception
+	{
+		JButton button = visible( root, JButton.class ).stream().filter( candidate -> text.equals( candidate.getText() ) )
+				.findFirst().orElseThrow( () -> new AssertionError( "No se ve el boton " + text ) );
+		SwingUtilities.invokeAndWait( button::doClick );
+	}
+
+	/** Todo lo que se lee ahora mismo: lo de paginas y piezas ocultas no cuenta. */
+	private static String visibleText( Container root )
+	{
+		StringBuilder text = new StringBuilder();
+		for( Component component : visible( root, Component.class ) )
+		{
+			if( component instanceof JLabel label )
+				text.append( label.getText() ).append( '\n' );
+			else if( component instanceof JButton button )
+				text.append( button.getText() ).append( '\n' );
+			else if( component instanceof JTextComponent area )
+				text.append( area.getText() ).append( '\n' );
+		}
+		return text.toString();
+	}
+
+	private static <T extends Component> List<T> visible( Container root, Class<T> type )
+	{
+		List<T> found = new ArrayList<>();
+		for( Component child : root.getComponents() )
+		{
+			if( !child.isVisible() )
+				continue;
+			if( type.isInstance( child ) )
+				found.add( type.cast( child ) );
+			if( child instanceof Container nested )
+				found.addAll( visible( nested, type ) );
+		}
+		return found;
+	}
+
+	private static void layoutDeeply( Container container )
+	{
+		container.invalidate();
+		container.doLayout();
+		for( Component child : container.getComponents() )
+		{
+			if( child instanceof Container nested )
+				layoutDeeply( nested );
+		}
+	}
+
+	private static void assertSiblingsDoNotOverlap( Container parent, String where )
+	{
+		List<Component> shown = new ArrayList<>();
+		for( Component child : parent.getComponents() )
+		{
+			if( child.isVisible() && child.getWidth() > 0 && child.getHeight() > 0 )
+				shown.add( child );
+		}
+		for( int first = 0; first < shown.size(); first++ )
+		{
+			for( int second = first + 1; second < shown.size(); second++ )
+				assertFalse( shown.get( first ).getBounds().intersects( shown.get( second ).getBounds() ),
+						where + ": se pisan " + shown.get( first ) + " y " + shown.get( second ) );
+		}
+		for( Component child : shown )
+		{
+			if( child instanceof JButton button )
+				assertTrue( button.getWidth() >= button.getPreferredSize().width || button instanceof view.components.NavItem
+						|| button.getClass().getName().startsWith( "com.formdev" ) || button.getClass().getName().startsWith( "javax" ),
+						where + ": boton cortado «" + button.getText() + "»" );
+			if( child instanceof Container nested )
+				assertSiblingsDoNotOverlap( nested, where );
+		}
+	}
+
+	private static StateBuilder state( Phase phase )
+	{
+		return new StateBuilder( phase );
+	}
+
+	/** Un mundo corriente al que cada prueba le cambia solo lo suyo. */
+	private static final class StateBuilder
+	{
+		private final Phase phase;
+		private String path = "/servers/minecraft-friends";
+		private String address = "";
+		private String sync = "UP TO DATE";
+		private String error = "";
+		private List<String> players = List.of();
+		private List<ServerEntry> worlds = List.of();
+
+		private StateBuilder( Phase phase )
+		{
+			this.phase = phase;
+		}
+		private StateBuilder path( String value )
+		{
+			path = value;
+			return this;
+		}
+		private StateBuilder address( String value )
+		{
+			address = value;
+			return this;
+		}
+		private StateBuilder sync( String value )
+		{
+			sync = value;
+			return this;
+		}
+		private StateBuilder error( String value )
+		{
+			error = value;
+			return this;
+		}
+		private StateBuilder players( List<String> value )
+		{
+			players = value;
+			return this;
+		}
+		private StateBuilder worlds( List<ServerEntry> value )
+		{
+			worlds = value;
+			return this;
+		}
+		private State build()
+		{
+			return new State( true, phase, "detail", "minecraft-friends", path, null, address, "25565", "4G", "friends-vpn", "Forge",
+					players, players.size(), 20, true, true, "player-one", "player-one/minecraft-friends", sync, null, error, worlds );
+		}
+	}
+
+	private final class Recorder implements Actions
+	{
+		@Override
+		public void toggleServer()
+		{
+			asked.add( "toggle" );
+		}
+		@Override
+		public void sendCommand( String command )
+		{
+			asked.add( "command:" + command );
+		}
+		@Override
+		public void createRepository()
+		{
+			asked.add( "createRepository" );
+		}
+		@Override
+		public void createServer()
+		{
+			asked.add( "create" );
+		}
+		@Override
+		public void openServer()
+		{
+			asked.add( "open" );
+		}
+		@Override
+		public void signIntoGitHub()
+		{
+			asked.add( "signIn" );
+		}
+		@Override
+		public void selectServer( String path )
+		{
+			asked.add( "select:" + path );
+		}
+		@Override
+		public void acceptInvitation( ServerEntry entry )
+		{
+			asked.add( "accept:" + entry.name() );
+		}
+		@Override
+		public void playWorld( ServerEntry entry )
+		{
+			asked.add( "play:" + entry.name() );
+		}
+		@Override
+		public void downloadWorld( ServerEntry entry )
+		{
+			asked.add( "download:" + entry.name() );
+		}
+		@Override
+		public void wantToPlay( ServerEntry entry )
+		{
+			asked.add( "want:" + entry.name() );
+		}
+		@Override
+		public void saveServerSettings( SettingsDraft settings )
+		{
+			saved = settings;
 		}
 	}
 }

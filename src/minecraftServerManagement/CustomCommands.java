@@ -151,27 +151,7 @@ public final class CustomCommands
 		catch( InterruptedException restartNoticeInterrupted )
 		{
 		}
-		MainFrame.window.turnOffServer();
-		// El apagado es asincrono: se espera fuera del hilo de la consola a que el
-		// proceso muera de verdad antes de pulsar el boton de encendido
-		new Thread( () ->
-		{
-			while( true )
-			{
-				try
-				{
-					Thread.sleep( 100 );
-				}
-				catch( InterruptedException pollInterrupted )
-				{
-				}
-				if( MainFrame.serverProcess == null )
-				{
-					MainFrame.turnOnOffBtn.doClick();
-					break;
-				}
-			}
-		} ).start();
+		MainFrame.window.restartServer();
 	};
 
 	private static Runnable playerFillCommand = () ->

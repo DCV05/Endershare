@@ -71,7 +71,7 @@ class GitUtilsAutoSaveTest
 	@BeforeEach
 	void configureFakeServer() throws Exception
 	{
-		System.setProperty( "p2pmss.dataDirectory", temporaryDirectory.resolve( "data" ).toString() );
+		System.setProperty( "endershare.dataDirectory", temporaryDirectory.resolve( "data" ).toString() );
 		assertTrue( TokenStore.saveUserData( "hoster", "hoster@example.test", "test-token" ) );
 		capturedCommands = new StringWriter();
 		originalTimeout = GitUtils.saveConfirmationTimeoutSeconds;
@@ -89,7 +89,7 @@ class GitUtilsAutoSaveTest
 		MainFrame.serverWriter = null;
 		MainFrame.serverOpenedDirectory = null;
 		TokenStore.invalidateSession();
-		System.clearProperty( "p2pmss.dataDirectory" );
+		System.clearProperty( "endershare.dataDirectory" );
 	}
 
 	@Test
@@ -152,5 +152,24 @@ class GitUtilsAutoSaveTest
 		ForgeUtils.noteConsoleLine( "[Server thread/INFO]: Saved the game" );
 		assertTrue( result.await( 10, TimeUnit.SECONDS ) );
 		assertTrue( flushed[0] );
+	}
+
+	@Test
+	void changingTheIntervalKeepsTheRestOfTheFile() throws Exception
+	{
+		// Abrir el fichero para escribir antes de leerlo lo vaciaba, y con el se
+		// perdia el nombre de la red: de un dia para otro nadie se encontraba
+		int before = GitUtils.autoSaveSecondsInterval;
+		try
+		{
+			ForgeUtils.setNetworkNameChecked( "friends-vpn" );
+			GitUtils.setAutoSaveInterval( 30 * 60 );
+			assertTrue( "friends-vpn".equals( ForgeUtils.getNetworkName() ) );
+			assertTrue( GitUtils.getSavedAutoSaveInteval() == 30 * 60 );
+		}
+		finally
+		{
+			GitUtils.autoSaveSecondsInterval = before;
+		}
 	}
 }

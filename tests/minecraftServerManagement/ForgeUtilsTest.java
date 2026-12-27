@@ -81,6 +81,20 @@ class ForgeUtilsTest
 	}
 
 	@Test
+	void detectsNeoForgeAndItsMinecraftVersionFromTheLibrariesTree() throws Exception
+	{
+		// NeoForge no crea versions/: la version vive en libraries/net/minecraft/server
+		Path server = Files.createDirectories( temporaryDirectory.resolve( "neoforge-server" ) );
+		Files.createDirectories( server.resolve( "libraries/net/minecraft/server/1.21.1" ) );
+		Files.createDirectories( server.resolve( "libraries/net/minecraft/server/1.21.1-20240808.144430" ) );
+		Files.createDirectories( server.resolve( "libraries/net/neoforged/neoforge/21.1.250" ) );
+
+		assertEquals( "1.21.1", ForgeUtils.getMinecraftVersion( server ) );
+		assertEquals( LoaderKind.NEOFORGE, LoaderKind.detect( server ) );
+		assertEquals( "NeoForge", LoaderKind.detect( server ).displayName() );
+	}
+
+	@Test
 	void readsAndUpdatesRamWithoutDependingOnCurrentlyFreeMemory() throws Exception
 	{
 		Path server = Files.createDirectories( temporaryDirectory.resolve( "ram-server" ) );
@@ -150,5 +164,22 @@ class ForgeUtilsTest
 		org.junit.jupiter.api.Assertions
 				.assertFalse( ForgeUtils.isPresencePollNoise( "[17:03:08] [Server thread/INFO]: Victor joined the game" ) );
 		org.junit.jupiter.api.Assertions.assertFalse( ForgeUtils.isPresencePollNoise( null ) );
+	}
+
+	@Test
+	void newestVersionIsTheHighestNumberNotTheLastWord() throws Exception
+	{
+		Path server = temporaryDirectory.resolve( "two-versions" );
+		Files.createDirectories( server.resolve( "versions/1.9" ) );
+		Files.createDirectories( server.resolve( "versions/1.21.1" ) );
+		assertEquals( "1.21.1", ForgeUtils.getMinecraftVersion( server ) );
+	}
+
+	@Test
+	void aWorldWithoutPortLineUsesTheMinecraftOne() throws Exception
+	{
+		Path server = Files.createDirectories( temporaryDirectory.resolve( "no-port" ) );
+		Files.writeString( server.resolve( "server.properties" ), "max-players=20\n" );
+		assertEquals( 25565, ForgeUtils.getServerPort( server ) );
 	}
 }

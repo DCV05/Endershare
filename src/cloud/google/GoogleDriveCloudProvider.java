@@ -1,5 +1,7 @@
 package cloud.google;
 
+import static app.Texts.tr;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -16,7 +18,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import javax.swing.JOptionPane;
+import view.components.Dialogs;
 
 import com.google.api.client.auth.oauth2.Credential;
 import com.google.api.client.auth.oauth2.TokenResponseException;
@@ -54,7 +56,7 @@ import view.MainFrame;
 
 /**
  * Copias de seguridad del servidor sobre Google Drive. La jerarquia es siempre
- * P2PMSS-Backups/{nombre del servidor}/{zips}, y las carpetas se marcan con
+ * Endershare-Backups/{nombre del servidor}/{zips}, y las carpetas se marcan con
  * appProperties (app + type) para poder encontrarlas por consulta aunque el
  * usuario las mueva o las renombre en su Drive. Un host invitado no es dueno de
  * la carpeta raiz, de ahi que casi toda busqueda se repita con y sin el filtro
@@ -109,7 +111,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			// El navegador vuelve a una pagina propia en vez de al "recibido" por
 			// defecto de la libreria: el usuario tiene que ver que ya puede cerrar
 			LocalServerReceiver receiver = new LocalServerReceiver.Builder().setPort( 8888 )
-					.setLandingPages( "https://p2pmss.vercel.app/OAuth/success", "https://p2pmss.vercel.app/OAuth/failed" ).build();
+					.setLandingPages( "https://endershare.vercel.app/OAuth/success", "https://endershare.vercel.app/OAuth/failed" ).build();
 
 			Credential authorizedCredential = new AuthorizationCodeInstalledApp( flow, receiver ).authorize( "user" );
 			this.credential = authorizedCredential;
@@ -124,13 +126,12 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 		catch( IOException credentialsFailure )
 		{
 			app.Log.event( "CLOUD_BACKUP", "No se pudo leer el fichero de credenciales de Google Drive", credentialsFailure );
-			JOptionPane.showMessageDialog( null, "Credentials file not found or inaccessible or another thing went wrong, try again.",
-					"Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", "credentials" ) );
 		}
 		catch( GeneralSecurityException transportFailure )
 		{
 			app.Log.event( "CLOUD_BACKUP", "No se pudo crear el transporte seguro contra Google Drive", transportFailure );
-			JOptionPane.showMessageDialog( null, "Something went wrong, try again.", "Google Drive error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Something went wrong, try again." ) );
 		}
 	}
 
@@ -141,14 +142,13 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 	{
 		if( drive == null )
 		{
-			JOptionPane.showMessageDialog( null, "Sign into Google Drive to be able to upload server data.", "Error",
-					JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Sign into Google Drive to be able to upload server data." ) );
 			return;
 		}
 
 		try
 		{
-			String rootFolderId = getServerFolderIdWithMetadata( "P2PMSS-Backups", metadata, iAmOwner() );
+			String rootFolderId = getServerFolderIdWithMetadata( "Endershare-Backups", metadata, iAmOwner() );
 			String serverFolderId = getOrCreateServerFolderId( MainFrame.getServerName(), rootFolderId, metadataChildren, iAmOwner(),
 					false );
 			if( serverFolderId == null )
@@ -173,22 +173,21 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 		catch( GoogleJsonResponseException apiFailure )
 		{
 			app.Log.event( "CLOUD_BACKUP", "Google Drive rechazo la subida de " + serverZip, apiFailure );
-			JOptionPane.showMessageDialog( null, "Unable to upload file: " + apiFailure.getDetails(), "Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Unable to upload file: {0}", apiFailure.getDetails() ) );
 		}
 		catch( IOException uploadFailure )
 		{
 			app.Log.event( "CLOUD_BACKUP", "No se pudo subir " + serverZip, uploadFailure );
-			JOptionPane.showMessageDialog( null, "File not found or inaccessible or another thing went wrong, try again.", "Error",
-					JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", "credentials" ) );
 		}
 
 	}
 
-	/** Solo el dueno tiene la carpeta del servidor colgando de SU raiz P2PMSS-Backups. */
+	/** Solo el dueno tiene la carpeta del servidor colgando de SU raiz Endershare-Backups. */
 	public boolean iAmOwner()
 	{
 		boolean result = false;
-		String rootFolderId = getServerFolderIdWithMetadata( "P2PMSS-Backups", metadata, true );
+		String rootFolderId = getServerFolderIdWithMetadata( "Endershare-Backups", metadata, true );
 		if( rootFolderId != null )
 			result = getServerFolderId( MainFrame.getServerName(), rootFolderId ) != null;
 		return result;
@@ -206,7 +205,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			if( !ZipUtils.existsDirectory( serverDestinataryFolder ) )
 				ZipUtils.createDirectory( serverDestinataryFolder );
 
-			String parentFolderId = getServerFolderIdWithMetadata( "P2PMSS-Backups", metadata, iAmOwner() );
+			String parentFolderId = getServerFolderIdWithMetadata( "Endershare-Backups", metadata, iAmOwner() );
 			String serverFolderId = getOrCreateServerFolderId( MainFrame.getServerName(), parentFolderId, metadataChildren, iAmOwner(),
 					false );
 			// Si no cuelga de nuestra raiz, la carpeta es de otro dueno y llega
@@ -270,7 +269,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			}
 			catch( IOException downloadFailure )
 			{
-				JOptionPane.showMessageDialog( null, "Something went wrong, try again.", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "Something went wrong, try again." ) );
 				app.Log.event( "CLOUD_BACKUP", "No se pudo descargar la copia en " + serverDestinataryFolder, downloadFailure );
 			}
 		} while( false );
@@ -287,7 +286,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			if( drive == null )
 				break;
 
-			String appFolderId = getServerFolderIdWithMetadata( "P2PMSS-Backups", metadata );
+			String appFolderId = getServerFolderIdWithMetadata( "Endershare-Backups", metadata );
 
 			String serverFolderId = getOrCreateServerFolderId( MainFrame.getServerName(), appFolderId, metadataChildren, iAmOwner(),
 					false );
@@ -465,9 +464,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			}
 			catch( IOException creationFailure )
 			{
-				JOptionPane.showMessageDialog( null,
-						"File " + folderName + " not found or inaccessible or another thing went wrong, try again.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", folderName ) );
 				app.Log.event( "CLOUD_BACKUP", "No se pudo crear la carpeta " + folderName + " en Google Drive", creationFailure );
 			}
 		} while( false );
@@ -536,14 +533,13 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			if( drive == null )
 				break;
 
-			String parentFolderId = getServerFolderIdWithMetadata( "P2PMSS-Backups", metadata );
+			String parentFolderId = getServerFolderIdWithMetadata( "Endershare-Backups", metadata );
 			String folderId = getServerFolderId( MainFrame.getServerName(), parentFolderId );
 
 			// Sin carpeta propia no somos el dueno: un invitado no puede reinvitar
 			if( folderId == null )
 			{
-				JOptionPane.showMessageDialog( null, "Only the owner of this server can invite new hosts.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "Only the owner of this server can invite new hosts." ) );
 				break;
 			}
 
@@ -564,8 +560,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 			}
 			catch( IOException invitationFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible or another thing went wrong, try again.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "credentials" ) );
 				app.Log.event( "CLOUD_BACKUP", "No se pudo invitar a " + email + " a la carpeta del servidor", invitationFailure );
 			}
 		} while( false );
@@ -578,7 +573,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 		boolean result = false;
 		if( drive != null )
 		{
-			String parentFolderId = getServerFolderIdWithMetadata( "P2PMSS-Backups", metadata );
+			String parentFolderId = getServerFolderIdWithMetadata( "Endershare-Backups", metadata );
 			String serverFolder = getOrCreateServerFolderId( MainFrame.getServerName(), parentFolderId, metadataChildren, iAmOwner(),
 					false );
 			if( serverFolder == null )
@@ -596,7 +591,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 		if( drive == null )
 			return;
 
-		String parentId = getOrCreateServerFolderIdWithMetadata( "P2PMSS-Backups", metadata );
+		String parentId = getOrCreateServerFolderIdWithMetadata( "Endershare-Backups", metadata );
 		String backupFolderId = getOrCreateServerFolderId( MainFrame.getServerName(), parentId, metadataChildren, true, true );
 
 		// La carpeta se estrena con una copia: una carpeta vacia haria creer al
@@ -606,12 +601,7 @@ public final class GoogleDriveCloudProvider implements CloudStorageProvider
 
 		if( backupFolderId != null )
 		{
-			JOptionPane.showMessageDialog(
-					null,
-					"Backups folder created successfully!",
-					"Google Drive",
-					JOptionPane.INFORMATION_MESSAGE );
-			MainFrame.createServerBackupsFolderInCloud.setVisible( false );
+			Dialogs.info( "Endershare", tr( "Backups folder created successfully!" ) );
 		}
 	}
 

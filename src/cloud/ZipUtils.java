@@ -1,5 +1,7 @@
 package cloud;
 
+import static app.Texts.tr;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.FileInputStream;
@@ -15,7 +17,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
-import javax.swing.JOptionPane;
+import view.components.Dialogs;
 
 /**
  * Empaquetado y desempaquetado de las carpetas de servidor, mas los utilitarios
@@ -63,9 +65,7 @@ public final class ZipUtils
 		}
 		catch( IOException zipFailure )
 		{
-			JOptionPane.showMessageDialog( null,
-					"File " + sourceDir + " or " + zipFilePath + " not found or inaccessible or another thing went wrong, try again.",
-					"Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", zipFilePath ) );
 			app.Log.event( "CLOUD_BACKUP", "No se pudo comprimir " + sourceDir + " en " + zipFilePath, zipFailure );
 		}
 	}
@@ -74,8 +74,7 @@ public final class ZipUtils
 	{
 		if( !(Files.exists( zipFilePath )) || !(Files.exists( targetDir )) )
 		{
-			JOptionPane.showMessageDialog( null, "File " + targetDir + " or " + zipFilePath + " not found or inaccessible, try again.",
-					"Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", zipFilePath ) );
 			return;
 		}
 
@@ -109,9 +108,7 @@ public final class ZipUtils
 		}
 		catch( IOException unzipFailure )
 		{
-			JOptionPane.showMessageDialog( null,
-					"File " + targetDir + " or " + zipFilePath + " not found or inaccessible or another thing went wrong, try again.",
-					"Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", zipFilePath ) );
 			app.Log.event( "CLOUD_BACKUP", "No se pudo descomprimir " + zipFilePath + " en " + targetDir, unzipFailure );
 		}
 
@@ -127,8 +124,7 @@ public final class ZipUtils
 		}
 		catch( IOException creationFailure )
 		{
-			JOptionPane.showMessageDialog( null, "Path " + dir + " not found or inaccessible or another thing went wrong, try again.",
-					"Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", dir ) );
 		}
 	}
 
@@ -140,8 +136,7 @@ public final class ZipUtils
 		}
 		catch( IOException creationFailure )
 		{
-			JOptionPane.showMessageDialog( null, "Path " + file + " not found or inaccessible or another thing went wrong, try again.",
-					"Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "A file could not be read or written: {0}", file ) );
 		}
 	}
 
@@ -200,7 +195,7 @@ public final class ZipUtils
 				}
 				catch( IOException creationFailure )
 				{
-					JOptionPane.showMessageDialog( null, "Something went wrong, try again.", "Error", JOptionPane.ERROR_MESSAGE );
+					Dialogs.error( tr( "Something went wrong, try again." ) );
 					break;
 				}
 			}
@@ -220,9 +215,7 @@ public final class ZipUtils
 			}
 			catch( IOException writeFailure )
 			{
-				JOptionPane.showMessageDialog( null,
-						"File " + propertiesFilePath + " not found or inaccessible or another thing went wrong, try again.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", propertiesFilePath ) );
 			}
 		} while( false );
 	}
@@ -245,9 +238,7 @@ public final class ZipUtils
 			}
 			catch( IOException readFailure )
 			{
-				JOptionPane.showMessageDialog( null,
-						"File " + propertiesFilePath + " not found or inaccessible or another thing went wrong, try again.", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", propertiesFilePath ) );
 			}
 		} while( false );
 		return result;

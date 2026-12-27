@@ -1,21 +1,19 @@
 package view;
 
+import static app.Texts.lazy;
+import static app.Texts.tr;
+
 import java.awt.EventQueue;
-import java.awt.FlowLayout;
-import java.awt.GridLayout;
 import java.awt.Image;
 import java.awt.Toolkit;
 
 import javax.swing.JFrame;
-import javax.swing.JLabel;
 import javax.swing.JPanel;
-import javax.swing.JRadioButtonMenuItem;
-import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
-import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
 
+import app.UiSettings;
 import cloud.CloudStorageProvider;
 import cloud.ZipUtils;
 import cloud.google.GoogleDriveCloudProvider;
@@ -37,16 +35,8 @@ import java.awt.Cursor;
 import java.awt.Dimension;
 import java.awt.Desktop;
 
-import javax.swing.JMenuBar;
-import javax.swing.JMenuItem;
-import javax.swing.JOptionPane;
-import javax.swing.JMenu;
-import javax.swing.AbstractButton;
-import javax.swing.BorderFactory;
-import javax.swing.ButtonGroup;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
-import javax.swing.JComboBox;
 import javax.swing.JDialog;
 import javax.swing.JFileChooser;
 import javax.swing.filechooser.FileNameExtensionFilter;
@@ -60,20 +50,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
-import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
-import javax.swing.SwingConstants;
-
+import view.components.Dialogs;
+import view.dashboard.DashboardTheme;
+import view.dashboard.DashboardTheme.ButtonKind;
 import view.dashboard.MinecraftDashboard;
+import view.dashboard.MinecraftDashboard.Kind;
 import view.dashboard.ForgeVersionWizard;
 import view.dashboard.MinecraftDashboard.Phase;
 
@@ -97,27 +84,15 @@ public final class MainFrame
 
 	// ---- FASE 1 — Estado global y componentes de menu ------------------------
 
-	private static File newMinecraftServerDirectory = null;
 	private static JTextArea consoleArea = null;
 	private static Thread consoleThread = null;
-	private static JMenu recentServersMenu = null;
-	private static JMenuItem addHostingUserBtn = null;
-	private static JMenuItem repoInvitationsBtn = null;
-	private static JMenuItem gitSignOutBtn = null;
-	private static JMenuItem gitSignInBtn = null;
-	private static JMenuItem gitHubProfileBtn = null;
-	private static JMenuItem cloneRepoBtn = null;
-	private static JMenuItem newServerMenuItem = null;
-	private static JMenuItem openServerMenuItem = null;
-	private static JMenuItem generalConfigurationsMenuItem = null;
-	private static JMenuItem GoogleAddHostingUserBtn = null;
 
+	/** Boton de arrancar y parar; el comando \\restart de dentro del juego lo pulsa. */
 	public static JButton turnOnOffBtn = null;
 	public static String networkName = null;
 	public static int actualServerPort = 0;
 	public static DiscoveryResponder responder = null;
 	public static JPanel contentPane = null;
-	public static JButton createServerBackupsFolderInCloud = null;
 	public static final Path CLOUD_PROVIDER_IN_USE_PATH = app.AppPaths.dataFile( "cloudProviderInUse.properties" );
 	public static File serverOpenedDirectory = null;
 	public static BufferedWriter serverWriter = null;
@@ -125,23 +100,31 @@ public final class MainFrame
 	public static boolean serverIsOn = false;
 	public static CloudStorageProvider cloudProvider = null;
 	public static String cloudProviderInUse = "noCloudProvider";
-	public static String[] cloudInUseReminderText;
-	public static JMenuItem cloudInUseReminderMenuText;
 	public static MainFrame window = null;
-	private static java.util.Timer hostLockHeartbeatTimer = null;
 	private static PlayitTunnel activePlayitTunnel = null;
 
 	private JFrame frame;
 	private MinecraftDashboard dashboard;
 	private volatile Phase dashboardPhase = Phase.NO_SERVER;
-	private volatile String dashboardPhaseDetail = "Open or create a Minecraft server";
-	private volatile String discoveredHost = "—";
+	// Mensajes que se resuelven al pintarlos: duran horas y cambian con el idioma
+	private volatile Object dashboardPhaseDetail = "";
+	private volatile Object dashboardError = "";
+	/** Quien tiene el mundo abierto en otro ordenador, y por donde se entra. */
+	private volatile String remoteHostName = null;
+	private volatile String remoteHostAddress = null;
+	/** Direccion con la que esta maquina se anuncia cuando el host somos nosotros. */
+	private volatile String ownAddress = null;
 	private volatile String syncState = "NOT CONFIGURED";
-	private volatile String lastSync = "—";
-	private volatile String dashboardError = "";
 	private final PlayerPresenceTracker playerPresence = new PlayerPresenceTracker();
 	private final AtomicBoolean privateBackupSetupInProgress = new AtomicBoolean( false );
 	private final AtomicBoolean closeInProgress = new AtomicBoolean( false );
+	/** Alguien esta ya cerrando el server: el que llegue despues (un segundo clic, el aviso de que el proceso murio) no repite. */
+	private final AtomicBoolean stopInProgress = new AtomicBoolean( false );
+	/** Desde el clic de arrancar hasta que el proceso esta en marcha: nadie mas arranca ni cambia de mundo. */
+	private final AtomicBoolean startInProgress = new AtomicBoolean( false );
+	/** Lo que hay que hacer cuando acabe la parada en curso. */
+	private volatile boolean closeAfterStop = false;
+	private volatile boolean restartAfterStop = false;
 	private volatile Path lastAutomaticBackupAttempt;
 	private volatile String activeHostLockRepo = null;
 	private javax.swing.Timer playerRefreshTimer;
@@ -151,6 +134,12 @@ public final class MainFrame
 	/** Punto de entrada: tema del sistema y construccion de la ventana en el EDT. */
 	public static void main( String[] args )
 	{
+
+		// Un Error (quedarse sin memoria empaquetando un mundo, por ejemplo) no es
+		// Exception: se escapa de todos los catch, mata el hilo en silencio y deja el
+		// panel eternamente en SYNCING. Aqui al menos queda registrado
+		Thread.setDefaultUncaughtExceptionHandler( ( deadThread, failure ) ->
+				app.Log.event( "UNCAUGHT", "El hilo " + deadThread.getName() + " murio sin recogerlo nadie", failure ) );
 
 		ThemeManager.setupSystemTheme();
 
@@ -185,6 +174,8 @@ public final class MainFrame
 	// ---- Escaner de mundos suscritos ---------------------------------------
 
 	private app.WorldStatusScanner worldStatusScanner;
+	private jgit.WorldDiscovery worldDiscovery;
+	private link.LinkSeeker linkSeeker;
 
 	/**
 	 * Arranca el escaner que vigila el candado de todos los mundos del tablero:
@@ -207,36 +198,91 @@ public final class MainFrame
 			if( dashboard != null )
 				dashboard.showTransferProgress( snapshot.title(), snapshot.detail(), snapshot.percent(), snapshot.active() );
 		} ) );
-		worldStatusScanner.setEventsReader( jgit.WorldEvents::fetchNew );
-		worldStatusScanner.setEventListener( this::onWorldEvent );
+		worldStatusScanner.setWantToPlayListener( this::onWantToPlay );
 		worldStatusScanner.start();
+		// Los mundos a los que se tiene acceso en GitHub (propios, compartidos e
+		// invitaciones) aparecen solos en el tablero; el escaner los recoge en su
+		// siguiente tick porque watchedWorldRepos() los incluye
+		worldDiscovery = new jgit.WorldDiscovery( TokenStore::sessionIsOpened,
+				() -> SwingUtilities.invokeLater( this::refreshDashboardState ) );
+		worldDiscovery.start();
+		startLinkSeeker();
 	}
 
 	/**
-	 * Evento de otro peer llegado por el canal de GitHub. Los arranques/paradas
-	 * de host ya se notifican via transiciones del candado: aqui solo van a la
-	 * actividad; la notificacion de escritorio queda para el "quiero jugar".
+	 * Buscador permanente del canal endershare-link (WebSocket en el puerto del
+	 * juego): la app lo busca aunque el server este cerrado y se conecta sola
+	 * en cuanto alguien levanta el mundo. La UI vive en la pagina Network.
 	 */
-	private void onWorldEvent( String repoFullName, jgit.WorldEvents.WorldEvent event )
+	private void startLinkSeeker()
+	{
+		link.LinkSeeker.Ui ui = new link.LinkSeeker.Ui()
+		{
+			@Override
+			public void status( String world, boolean readOnly )
+			{
+				SwingUtilities.invokeLater( () ->
+				{
+					if( dashboard != null )
+						dashboard.linkStatus( world, readOnly );
+				} );
+			}
+
+			@Override
+			public void peers( String line )
+			{
+				SwingUtilities.invokeLater( () ->
+				{
+					if( dashboard != null )
+						dashboard.linkPeers( line );
+				} );
+			}
+
+			@Override
+			public void players( String line )
+			{
+				SwingUtilities.invokeLater( () ->
+				{
+					if( dashboard != null )
+						dashboard.linkPlayers( line );
+				} );
+			}
+
+			@Override
+			public void chat( String line )
+			{
+				SwingUtilities.invokeLater( () ->
+				{
+					if( dashboard != null )
+						dashboard.linkChatAppend( line );
+				} );
+			}
+		};
+		linkSeeker = new link.LinkSeeker(
+				() -> worldStatusScanner == null ? java.util.Map.of() : worldStatusScanner.snapshot(),
+				() -> serverIsOn && actualServerPort > 0 ? "localhost:" + actualServerPort : null,
+				() -> serverOpenedDirectory,
+				MainFrame::quietNickname,
+				ui );
+		linkSeeker.start();
+	}
+
+	/**
+	 * Otro peer pulso WANT TO PLAY en un mundo del tablero (llega por el fichero
+	 * de hosting). Los arranques/paradas de host ya se notifican via transiciones
+	 * del candado; aqui solo el "quiero jugar", y solo si es reciente.
+	 */
+	private void onWantToPlay( String repoFullName, HostLock.WantToPlay want )
 	{
 		String me = quietNickname();
-		if( me != null && me.equalsIgnoreCase( event.nick() ) )
+		if( me != null && me.equalsIgnoreCase( want.nick() ) )
 			return;
-		if( System.currentTimeMillis() - event.atMillis() > 10 * 60 * 1000L )
+		if( want.at() == null || want.at().isBefore( java.time.Instant.now().minusSeconds( 10 * 60 ) ) )
 			return;
 		String world = repoFullName.contains( "/" ) ? repoFullName.substring( repoFullName.indexOf( '/' ) + 1 ) : repoFullName;
-		switch( event.type() )
-		{
-			case "want_to_play" ->
-			{
-				String message = event.nick() + " wants to play " + world;
-				app.Notifier.notifyWorldEvent( "Endershare", message );
-				appendDashboardActivity( message );
-			}
-			case "host_started" -> appendDashboardActivity( event.nick() + " started hosting " + world );
-			case "host_stopped" -> appendDashboardActivity( event.nick() + " stopped hosting " + world );
-			default -> appendDashboardActivity( event.nick() + " · " + event.type() + " · " + world );
-		}
+		String message = tr( "{0} wants to play {1}", want.nick(), world );
+		app.Notifier.notifyWorldEvent( "Endershare", message );
+		appendDashboardActivity( message );
 	}
 
 	/**
@@ -257,16 +303,17 @@ public final class MainFrame
 		if( !was.hosted() && now.hosted() )
 		{
 			String address = now.details() == null ? null : now.details().tunnelAddress();
-			message = now.hostNickname() + " is hosting " + world
-					+ (address != null && !address.isBlank() ? " — " + address : "");
+			message = address == null || address.isBlank()
+					? tr( "{0} has opened {1}", now.hostNickname(), world )
+					: tr( "{0} has opened {1}: {2}", now.hostNickname(), world, address );
 		}
 		else if( was.hosted() && !now.hosted() )
 		{
-			message = world + " is free to host";
+			message = tr( "{0} is free", world );
 		}
 		else if( now.hosted() )
 		{
-			message = now.hostNickname() + " took over " + world;
+			message = tr( "{0} now has {1} open", now.hostNickname(), world );
 		}
 		if( message != null )
 		{
@@ -275,21 +322,29 @@ public final class MainFrame
 		}
 	}
 
-	/** Todos los repos que el tablero multi-server vigila: suscritos + servers locales recientes. */
+	/** Todos los repos que el tablero multi-server vigila: suscritos + descubiertos + servers locales recientes. */
 	private java.util.List<String> watchedWorldRepos()
 	{
 		java.util.LinkedHashSet<String> repos = new java.util.LinkedHashSet<>( app.WorldSubscriptions.all( quietNickname() ) );
+		for( jgit.WorldDiscovery.World world : discoveredWorlds() )
+			repos.add( world.repoFullName() );
 		for( MinecraftDashboard.ServerEntry entry : readRecentServers() )
 		{
 			String repo = repoFullNameForPath( entry.path() );
 			if( repo != null )
 				repos.add( repo );
 		}
-		// De paso se refresca cual es el mundo activo: corre en el hilo del
-		// escaner en cada tick, asi el canal de eventos sigue al server abierto
-		File opened = serverOpenedDirectory;
-		worldStatusScanner.setActiveRepo( opened == null ? null : repoFullNameForPath( opened.getPath() ) );
 		return new java.util.ArrayList<>( repos );
+	}
+
+	private java.util.List<jgit.WorldDiscovery.World> discoveredWorlds()
+	{
+		return worldDiscovery == null ? java.util.List.of() : worldDiscovery.snapshot().worlds();
+	}
+
+	private java.util.List<jgit.WorldDiscovery.Invitation> pendingInvitations()
+	{
+		return worldDiscovery == null ? java.util.List.of() : worldDiscovery.snapshot().invitations();
 	}
 
 	/** Nickname de la sesion abierta o null, sin dialogos: apto para hilos de fondo. */
@@ -309,54 +364,60 @@ public final class MainFrame
 
 	/**
 	 * Limpieza de ultimo recurso ante un kill, un cierre forzado o el apagado del
-	 * sistema: sin esto el proceso hijo de Forge sigue vivo huerfano y el host lock
-	 * de GitHub se queda cogido hasta que caduca el lease (incidente real).
+	 * sistema: sin esto el proceso hijo de Forge sigue vivo huerfano y el mundo
+	 * queda marcado como hosteado por nosotros (incidente real).
 	 *
 	 * SIGKILL y un corte de corriente se saltan igualmente este gancho; para esos
-	 * casos la unica red de seguridad es la caducidad del lease.
+	 * casos la red de seguridad es que el server apagado deja de contestar y el
+	 * candado se puede relevar.
 	 */
 	private void installShutdownCleanup()
 	{
 		Runtime.getRuntime().addShutdownHook( new Thread( () ->
 		{
-			Process orphan = serverProcess;
-			if( orphan != null && orphan.isAlive() )
+			// Lo primero: que el vigilante no tome este cierre por una caida y empiece
+			// una copia que se cortaria a medias
+			stopInProgress.set( true );
+			Process server = serverProcess;
+			if( server == null || !server.isAlive() )
+				return;
+			// Forge arranca con un script: el juego es un hijo suyo, y matar solo al
+			// script lo dejaba vivo y sin dueño
+			List<ProcessHandle> game = new ArrayList<>( server.descendants().toList() );
+			game.add( server.toHandle() );
+			ForgeUtils.sendCommand( "stop", server, serverWriter );
+			if( !allEnded( game, 20 ) )
 			{
-				// destroy() es TERM: el server de Minecraft guarda el mundo en su propio shutdown hook
-				orphan.destroy();
-				try
-				{
-					orphan.waitFor( 20, java.util.concurrent.TimeUnit.SECONDS );
-				}
-				catch( InterruptedException ignored )
-				{
-					Thread.currentThread().interrupt();
-				}
+				game.forEach( ProcessHandle::destroy );
+				allEnded( game, 10 );
 			}
-			String lockRepo = activeHostLockRepo;
-			if( lockRepo != null )
-			{
-				try
-				{
-					HostLock.release( lockRepo );
-				}
-				catch( RuntimeException releaseFailure )
-				{
-					// Ya estamos apagando: si la red falla aqui no queda a quien avisar y el
-					// lease caduca solo, asi que se deja constancia y se sigue cerrando
-					app.Log.event( "SERVER_LIFECYCLE", "El host lock no pudo liberarse al cerrar; caducara solo", releaseFailure );
-				}
-			}
-		}, "p2pmss-shutdown-cleanup" ) );
+			// El mundo NO se libera: lo jugado aun no esta en GitHub, y otro lo abriria
+			// sobre la copia vieja. Al volver a abrirlo aqui se copia y sigue
+		}, "endershare-shutdown-cleanup" ) );
 	}
 
-	// ---- FASE 3 — Construccion de la ventana y los menus ---------------------
+	private static boolean allEnded( List<ProcessHandle> processes, int seconds )
+	{
+		try
+		{
+			java.util.concurrent.CompletableFuture.allOf( processes.stream().map( ProcessHandle::onExit )
+					.toArray( java.util.concurrent.CompletableFuture[]::new ) ).get( seconds, java.util.concurrent.TimeUnit.SECONDS );
+			return true;
+		}
+		catch( InterruptedException interrupted )
+		{
+			Thread.currentThread().interrupt();
+		}
+		catch( java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException stillAlive )
+		{
+			// Quien llama decide si insiste
+		}
+		return false;
+	}
 
-	/**
-	 * Monta la ventana entera: menus, dashboard y el ultimo servidor abierto. La
-	 * barra de menus se construye completa pero se deja oculta al final: el
-	 * dashboard cubre ya todas sus acciones y se sigue disparando por doClick().
-	 */
+	// ---- FASE 3 — Construccion de la ventana ---------------------------------
+
+	/** Monta la ventana, el tablero y el ultimo servidor abierto. */
 	private void initialize()
 	{
 		checkIfExistsDataFolder();
@@ -368,25 +429,22 @@ public final class MainFrame
 		}
 		cloudProviderInUse = ZipUtils.getDataFromPropertiesFile( "cloudProviderInUse", CLOUD_PROVIDER_IN_USE_PATH );
 
-
 		frame = new JFrame();
-		int frameWidht = 1280;
+		Dimension screen = Toolkit.getDefaultToolkit().getScreenSize();
+		int frameWidth = 1280;
 		int frameHeight = 800;
-		frame.setBounds( (Toolkit.getDefaultToolkit().getScreenSize().width / 2) - (frameWidht / 2),
-				(Toolkit.getDefaultToolkit().getScreenSize().height / 2) - (frameHeight / 2), frameWidht, frameHeight );
-		frame.setMinimumSize( new Dimension( 1100, 700 ) );
-		frame.getContentPane().setBackground( view.dashboard.DashboardTheme.APP_BACKGROUND );
+		frame.setBounds( (screen.width - frameWidth) / 2, (screen.height - frameHeight) / 2, frameWidth, frameHeight );
+		frame.setMinimumSize( new Dimension( 1000, 640 ) );
+		frame.getContentPane().setBackground( DashboardTheme.APP_BACKGROUND );
 		frame.setDefaultCloseOperation( JFrame.DO_NOTHING_ON_CLOSE );
 
-
 		List<Image> icons = List.of(
-				new ImageIcon( MainFrame.class.getResource( "/icons/P2PMSSIcon-16.png" ) ).getImage(),
-				new ImageIcon( MainFrame.class.getResource( "/icons/P2PMSSIcon-32.png" ) ).getImage(),
-				new ImageIcon( MainFrame.class.getResource( "/icons/P2PMSSIcon-64.png" ) ).getImage() );
-
+				new ImageIcon( MainFrame.class.getResource( "/icons/EndershareIcon-16.png" ) ).getImage(),
+				new ImageIcon( MainFrame.class.getResource( "/icons/EndershareIcon-32.png" ) ).getImage(),
+				new ImageIcon( MainFrame.class.getResource( "/icons/EndershareIcon-64.png" ) ).getImage() );
 		frame.setIconImages( icons );
-
 		frame.setTitle( "Endershare" );
+		DashboardTheme.matchTitleBar( frame.getRootPane() );
 
 		// DO_NOTHING_ON_CLOSE arriba + este listener: la X no puede cerrar la ventana
 		// de golpe, tiene que pasar por el guardado y la liberacion del lock
@@ -399,319 +457,76 @@ public final class MainFrame
 			}
 		} );
 
-		JPanel panel = new JPanel();
-		frame.getContentPane().add( panel, BorderLayout.NORTH );
-
-
-		JMenuBar menuBar = new JMenuBar();
-		menuBar.setBorder( null );
-		menuBar.setBorderPainted( false );
-		frame.setJMenuBar( menuBar );
-
-		JMenu fileMenu = new JMenu( "File" );
-		JMenu cloudMenu = new JMenu( "Cloud" );
-		JMenu saveBackupsToCloudMenu = new JMenu( "Save backups to cloud..." );
-		JMenu gitMenu = new JMenu( "GitHub" );
-		gitMenu.setIcon( new ImageIcon( MainFrame.class.getResource( "/icons/github.png" ) ) );
-		JMenu googleDriveMenu = new JMenu( "Google Drive" );
-		googleDriveMenu.setIcon( new ImageIcon( MainFrame.class.getResource( "/icons/google-drive.png" ) ) );
-		cloudInUseReminderText = new String[]{"<html><span style=' color: rgb(177, 177, 177);'>%s.</span></html>",
-				"Currently saving backups in ", "No cloud provider configured yet",
-				"%s choosen for saving backups, but you are not logged in"};
-		String cloudStatus = cloudInUseReminderText[2];
-		if( cloudProviderInUse != null )
+		// Cmd+Q no pasa por la X: sin esto el mundo se cerraba sin copiar
+		if( Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported( Desktop.Action.APP_QUIT_HANDLER ) )
 		{
-			if( isGitHubSelected() )
+			Desktop.getDesktop().setQuitHandler( ( event, response ) ->
 			{
-				cloudStatus = TokenStore.sessionIsOpened()
-						? cloudInUseReminderText[1] + cloudProviderInUse
-						: cloudInUseReminderText[3].formatted( cloudProviderInUse );
-			}
-			else
-			{
-				cloudStatus = cloudProvider != null && cloudProvider.isSessionOpened()
-						? cloudInUseReminderText[1] + cloudProviderInUse
-						: cloudInUseReminderText[3].formatted( cloudProviderInUse );
-			}
-		}
-		cloudInUseReminderMenuText = new JMenuItem( cloudInUseReminderText[0].formatted( cloudStatus ) );
-		cloudInUseReminderMenuText.setEnabled( false );
-
-		menuBar.add( fileMenu );
-		menuBar.add( cloudMenu );
-		cloudMenu.add( saveBackupsToCloudMenu );
-		cloudMenu.add( gitMenu );
-		cloudMenu.add( googleDriveMenu );
-		cloudMenu.add( cloudInUseReminderMenuText );
-
-		JRadioButtonMenuItem gitMenuItem = new JRadioButtonMenuItem( "GitHub" );
-		gitMenuItem.setIcon( new ImageIcon( MainFrame.class.getResource( "/icons/github.png" ) ) );
-		gitMenuItem.addActionListener( ghList ->
-		{
-			radioBtnListener( cloudMenu, saveBackupsToCloudMenu, gitMenuItem );
-		} );
-
-		JRadioButtonMenuItem googleDriveMenuItem = new JRadioButtonMenuItem( "Google Drive" );
-		googleDriveMenuItem.setIcon( new ImageIcon( MainFrame.class.getResource( "/icons/google-drive.png" ) ) );
-		googleDriveMenuItem.addActionListener( gglList ->
-		{
-			radioBtnListener( cloudMenu, saveBackupsToCloudMenu, googleDriveMenuItem );
-		} );
-
-		ButtonGroup group = new ButtonGroup();
-		group.add( gitMenuItem );
-		group.add( googleDriveMenuItem );
-
-		Iterator<AbstractButton> it = group.getElements().asIterator();
-		while( it.hasNext() )
-		{
-			JRadioButtonMenuItem radioBtn = (JRadioButtonMenuItem) it.next();
-			if( radioBtn.getText().replaceAll( " ", "" ).equals( cloudProviderInUse ) )
-				radioBtn.setSelected( true );
-		}
-
-		saveBackupsToCloudMenu.add( gitMenuItem );
-		saveBackupsToCloudMenu.add( googleDriveMenuItem );
-
-		JMenuItem installInvitedServerBtn = new JMenuItem( "Install invited server folder" );
-		installInvitedServerBtn.addActionListener( insInviServBtn ->
-		{
-			GoogleWindows.cloneServerFolderWnd( frame );
-		} );
-
-		JMenuItem signOutDriveBtn = new JMenuItem( "Sign out" );
-		JMenuItem loggedInGoogleDriveText = new JMenuItem(
-				"<html><span style='color: rgb(177, 177, 177);'>Logged in Google Drive</span></html>" );
-		loggedInGoogleDriveText.setEnabled( false );
-
-		JMenuItem googleProfileBtn = new JMenuItem( "Profile" );
-		googleProfileBtn.addActionListener( gglprf ->
-		{
-			GoogleWindows.googleProfileWnd();
-		} );
-
-		GoogleAddHostingUserBtn = new JMenuItem( "Add hosting user" );
-		GoogleAddHostingUserBtn.addActionListener( gglhtusrBtn ->
-		{
-			GoogleWindows.addHostingUser();
-		} );
-
-		JMenuItem signIntoDriveBtn = new JMenuItem( "Sign into Google Drive" );
-		signIntoDriveBtn.addActionListener( sgnggldr ->
-		{
-			cloudProvider = new GoogleDriveCloudProvider();
-			new Thread( () ->
-			{
-				cloudProvider.authenticate();
-			} ).start();
-			SwingUtilities.invokeLater( () ->
-			{
-				if( cloudProvider != null || cloudProvider.isSessionOpened() )
-				{
-					signIntoDriveBtn.setVisible( false );
-					signOutDriveBtn.setVisible( true );
-					loggedInGoogleDriveText.setVisible( true );
-					googleProfileBtn.setVisible( true );
-					installInvitedServerBtn.setVisible( true );
-					if( cloudProvider.getProviderName().equals( cloudProviderInUse ) )
-					{
-						cloudInUseReminderMenuText
-								.setText( cloudInUseReminderText[0].formatted( cloudInUseReminderText[1] + cloudProviderInUse ) );
-					}
-				}
+				response.cancelQuit();
+				SwingUtilities.invokeLater( this::saveAndClose );
 			} );
-		} );
-
-		signOutDriveBtn.addActionListener( sgntDrvBtn ->
-		{
-			String savedProviderName = cloudProvider.getProviderName();
-			cloudProvider.closeSession();
-			if( cloudProvider == null || !cloudProvider.isSessionOpened() )
-			{
-				signOutDriveBtn.setVisible( false );
-				loggedInGoogleDriveText.setVisible( false );
-				googleProfileBtn.setVisible( false );
-				GoogleAddHostingUserBtn.setVisible( false );
-				installInvitedServerBtn.setVisible( false );
-				signIntoDriveBtn.setVisible( true );
-				if( cloudProviderInUse.equals( savedProviderName ) )
-				{
-					cloudInUseReminderMenuText
-							.setText( cloudInUseReminderText[0].formatted( cloudInUseReminderText[3].formatted( cloudProviderInUse ) ) );
-				}
-			}
-		} );
-
-		if( cloudProvider == null || !cloudProvider.isSessionOpened() && cloudProvider instanceof GoogleDriveCloudProvider )
-		{
-			loggedInGoogleDriveText.setVisible( false );
-			signIntoDriveBtn.setVisible( true );
-			signOutDriveBtn.setVisible( false );
-			googleProfileBtn.setVisible( false );
-			GoogleAddHostingUserBtn.setVisible( false );
-			installInvitedServerBtn.setVisible( false );
 		}
-		else
-		{
-			loggedInGoogleDriveText.setVisible( true );
-			signIntoDriveBtn.setVisible( false );
-			googleProfileBtn.setVisible( true );
-			installInvitedServerBtn.setVisible( true );
-		}
-
-		googleDriveMenu.add( signIntoDriveBtn );
-		googleDriveMenu.add( loggedInGoogleDriveText );
-		googleDriveMenu.add( googleProfileBtn );
-		googleDriveMenu.add( GoogleAddHostingUserBtn );
-		googleDriveMenu.add( installInvitedServerBtn );
-		googleDriveMenu.add( signOutDriveBtn );
-
-		addHostingUserBtn = new JMenuItem( "Add hosting user" );
-		addHostingUserBtn.addActionListener( addhstngUsrBtn ->
-		{
-			GitWindows.addHostingUser();
-		} );
-
-		gitSignInBtn = new JMenuItem( "Sign into GitHub" );
-		gitSignInBtn.addActionListener( gitLis ->
-		{
-			GitWindows.signIntoGitHubWnd( () ->
-			{
-				selectGitHubProvider();
-				gitSignOutBtn.setVisible( true );
-				repoInvitationsBtn.setVisible( true );
-				gitHubProfileBtn.setVisible( true );
-				cloneRepoBtn.setVisible( true );
-				if( isGitHubSelected() )
-				{
-					cloudInUseReminderMenuText
-							.setText( cloudInUseReminderText[0].formatted( cloudInUseReminderText[1] + cloudProviderInUse ) );
-				}
-				if( serverOpenedDirectory != null )
-				{
-					addHostingUserBtn.setVisible( GitUtils.repoExistInPath( serverOpenedDirectory.toPath() )
-							&& GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() ) );
-					lastAutomaticBackupAttempt = null;
-					configurePrivateBackupAsync( false );
-				}
-				refreshDashboardState();
-			} );
-		} );
-
-		gitSignOutBtn = new JMenuItem( "Sign out" );
-		gitSignOutBtn.addActionListener( gitOut ->
-		{
-			TokenStore.clear();
-			if( isGitHubSelected() )
-			{
-				cloudInUseReminderMenuText
-						.setText( cloudInUseReminderText[0].formatted( cloudInUseReminderText[3].formatted( cloudProviderInUse ) ) );
-			}
-			gitSignOutBtn.setVisible( false );
-			repoInvitationsBtn.setVisible( false );
-			gitHubProfileBtn.setVisible( false );
-			addHostingUserBtn.setVisible( false );
-			cloneRepoBtn.setVisible( false );
-			addHostingUserBtn.setVisible( false );
-			refreshDashboardState();
-		} );
-
-		repoInvitationsBtn = new JMenuItem( "Server Invitations" );
-		repoInvitationsBtn.addActionListener( rpInvt ->
-		{
-			GitWindows.invitationslistWnd();
-		} );
-
-		gitHubProfileBtn = new JMenuItem( "Profile" );
-		gitHubProfileBtn.addActionListener( prfBtn ->
-		{
-			GitWindows.gitHubProfileWnd();
-		} );
-
-		cloneRepoBtn = new JMenuItem( "clone a server repo" );
-		cloneRepoBtn.addActionListener( clnRpBtn ->
-		{
-			GitWindows.cloneRepoWnd( frame );
-		} );
-
-		if( !TokenStore.sessionIsOpened() )
-		{
-			gitSignOutBtn.setVisible( false );
-			repoInvitationsBtn.setVisible( false );
-			gitHubProfileBtn.setVisible( false );
-			addHostingUserBtn.setVisible( false );
-			cloneRepoBtn.setVisible( false );
-			addHostingUserBtn.setVisible( false );
-		}
-
-		gitMenu.add( gitSignInBtn );
-		gitMenu.add( gitHubProfileBtn );
-		gitMenu.add( cloneRepoBtn );
-		gitMenu.add( addHostingUserBtn );
-		gitMenu.add( repoInvitationsBtn );
-		gitMenu.add( gitSignOutBtn );
-
-		createServerBackupsFolderInCloud = new JButton( "Create backups folder in %s".formatted( cloudProviderInUse ) );
 
 		contentPane = new JPanel( new BorderLayout() );
-		contentPane.setBackground( view.dashboard.DashboardTheme.APP_BACKGROUND );
+		contentPane.setBackground( DashboardTheme.APP_BACKGROUND );
 		dashboard = createDashboard();
+		dashboard.showAutoSave( GitUtils.getSavedAutoSaveInteval() );
 		contentPane.add( dashboard, BorderLayout.CENTER );
 		openServerOptions( contentPane );
 		frame.getContentPane().add( contentPane );
-		contentPane.setVisible( true );
+	}
 
-		newServerMenuItem = new JMenuItem( "New Minecraft Server" );
-		newServerMenuItem.setHorizontalAlignment( SwingConstants.LEFT );
-		newServerMenuItem.addActionListener( mcSrv ->
+	/** Carpeta elegida por la persona, o null si cancela. */
+	private File chooseFolder( String title )
+	{
+		JFileChooser chooser = new JFileChooser();
+		chooser.setDialogTitle( title );
+		chooser.setFileSelectionMode( JFileChooser.DIRECTORIES_ONLY );
+		boolean approved = chooser.showDialog( frame, tr( "Choose" ) ) == JFileChooser.APPROVE_OPTION;
+		return approved ? chooser.getSelectedFile() : null;
+	}
+
+	private void createServerInChosenFolder()
+	{
+		File destination = chooseFolder( tr( "Choose an empty folder for the new world" ) );
+		if( destination == null )
+			return;
+		String[] children = destination.list();
+		if( !destination.isDirectory() || children == null || children.length != 0 )
+			showError( tr( "The folder is not empty" ), tr( "Choose an empty folder for the new world." ) );
+		else
+			showForgeVersionWizard( destination.toPath() );
+	}
+
+	private void signIntoGitHub()
+	{
+		GitWindows.signIntoGitHubWnd( () ->
 		{
-			JFileChooser fileChooser = new JFileChooser();
-			fileChooser.setDialogTitle( "Choose an empty folder for the new server" );
-			fileChooser.setFileSelectionMode( JFileChooser.DIRECTORIES_ONLY );
-			int result = fileChooser.showOpenDialog( frame );
-			if( result == JFileChooser.APPROVE_OPTION )
+			selectGitHubProvider();
+			if( serverOpenedDirectory != null )
 			{
-				newMinecraftServerDirectory = fileChooser.getSelectedFile();
-				String[] children = newMinecraftServerDirectory.list();
-				if( !newMinecraftServerDirectory.isDirectory() || children == null || children.length != 0 )
-				{
-					showError( "Folder must be empty", "Choose an accessible empty directory for the new server." );
-				}
-				else
-					showForgeVersionWizard( newMinecraftServerDirectory.toPath() );
+				lastAutomaticBackupAttempt = null;
+				configurePrivateBackupAsync( false );
 			}
-
-			if( result == JFileChooser.CANCEL_OPTION )
-				newMinecraftServerDirectory = null;
+			if( worldDiscovery != null )
+				worldDiscovery.refreshNow();
+			refreshDashboardState();
 		} );
+	}
 
-		openServerMenuItem = new JMenuItem( "Open Server Folder" );
-		openServerMenuItem.setHorizontalAlignment( SwingConstants.LEFT );
-		openServerMenuItem.addActionListener( opSer ->
-		{
-			JFileChooser fileChooser = new JFileChooser();
-			fileChooser.setFileSelectionMode( JFileChooser.DIRECTORIES_ONLY );
-			int result = fileChooser.showOpenDialog( frame );
-			if( result == JFileChooser.APPROVE_OPTION )
-			{
-				openKnownServer( fileChooser.getSelectedFile().getAbsolutePath() );
-			}
-		} );
+	private void changeLanguage( UiSettings.Language language )
+	{
+		UiSettings.setLanguage( language );
+		ThemeManager.applyLanguageToSwing();
+		dashboard.retranslate();
+		refreshDashboardState();
+	}
 
-		recentServersMenu = new JMenu( "Recent files..." );
-		recentServerListGenerator();
-
-		generalConfigurationsMenuItem = new JMenuItem( "General configurations" );
-		generalConfigurationsMenuItem.addActionListener( gncnf ->
-		{
-			GeneralConfigurationsWindows.generalConfigurations();
-		} );
-
-		fileMenu.add( openServerMenuItem );
-		fileMenu.add( newServerMenuItem );
-		fileMenu.add( recentServersMenu );
-		fileMenu.add( generalConfigurationsMenuItem );
-		menuBar.setVisible( false );
+	private void changeTheme( UiSettings.Theme theme )
+	{
+		UiSettings.setTheme( theme );
+		DashboardTheme.apply( theme );
+		DashboardTheme.matchTitleBar( frame.getRootPane() );
 	}
 
 	// ---- FASE 4 — Aprovisionamiento: wizard de Forge/Fabric ------------------
@@ -723,18 +538,15 @@ public final class MainFrame
 	 */
 	private void showForgeVersionWizard( Path destination )
 	{
-		JDialog dialog = new JDialog( frame, "Create Minecraft Server", true );
+		JDialog dialog = new JDialog( frame, tr( "New world" ), true );
 		dialog.setDefaultCloseOperation( JDialog.DO_NOTHING_ON_CLOSE );
 		dialog.setResizable( false );
 		ForgeVersionWizard[] wizardReference = new ForgeVersionWizard[1];
 		ForgeVersionWizard wizard = new ForgeVersionWizard( destination,
 				selection -> installForgeFromWizard( dialog, wizardReference[0], destination, selection ),
-				() ->
-				{
-					newMinecraftServerDirectory = null;
-					dialog.dispose();
-				} );
+				dialog::dispose );
 		wizardReference[0] = wizard;
+		DashboardTheme.matchTitleBar( dialog.getRootPane() );
 		dialog.setContentPane( wizard );
 		dialog.pack();
 		dialog.setLocationRelativeTo( frame );
@@ -754,7 +566,7 @@ public final class MainFrame
 			String metadata = ForgeUtils.downloadForgeMetadataChecked();
 			List<String> forgeVersions = ForgeUtils.getForgeVersionsList( metadata );
 			if( forgeVersions.isEmpty() )
-				throw new IOException( "Forge returned an empty version catalogue." );
+				throw new IOException( tr( "Forge returned an empty version catalogue." ) );
 			return new ForgeVersionWizard.VersionCatalog(
 					ForgeUtils.getMinecraftVersionsList( metadata ), forgeVersions );
 		} );
@@ -764,7 +576,7 @@ public final class MainFrame
 	private void installForgeFromWizard( JDialog dialog, ForgeVersionWizard wizard, Path destination,
 			ForgeVersionWizard.Selection selection )
 	{
-		wizard.setBusy( true, "Downloading " + selection.loader() + " " + selection.forgeVersion() + "…" );
+		wizard.setBusy( true, tr( "Downloading {0} {1}…", selection.loader(), selection.forgeVersion() ) );
 		new SwingWorker<Void, String>()
 		{
 			@Override
@@ -772,18 +584,18 @@ public final class MainFrame
 			{
 				if( "Fabric".equals( selection.loader() ) )
 				{
-					publish( "Downloading the Fabric server launcher…" );
+					publish( tr( "Downloading the server…" ) );
 					FabricInstaller.installServerChecked( destination, selection.minecraftVersion(), selection.forgeVersion() );
 				}
 				else
 				{
 					Path installer = ForgeUtils.downloadForgeInstallerChecked( selection.forgeVersion() );
-					publish( "Installing Forge server files…" );
+					publish( tr( "Installing the server…" ) );
 					ForgeUtils.installForgeServerChecked( installer, destination );
 				}
 				if( !ForgeUtils.hasServerStartupCommand( destination ) )
 				{
-					throw new IOException( selection.loader() + " finished but no startup command is available." );
+					throw new IOException( tr( "{0} finished, but there is nothing to start the server with.", selection.loader() ) );
 				}
 				return null;
 			}
@@ -807,10 +619,9 @@ public final class MainFrame
 							{
 								if( !ForgeUtils.acceptEULA( destination ) )
 								{
-									wizard.showError( "eula.txt could not be written. Check folder permissions." );
+									wizard.showError( tr( "The acceptance could not be saved. Check the folder permissions." ) );
 									return;
 								}
-								newMinecraftServerDirectory = null;
 								dialog.dispose();
 								openKnownServer( destination.toAbsolutePath().toString() );
 							} );
@@ -838,14 +649,14 @@ public final class MainFrame
 			@Override
 			public void createServer()
 			{
-				if( newServerMenuItem != null )
-					newServerMenuItem.doClick();
+				createServerInChosenFolder();
 			}
 			@Override
 			public void openServer()
 			{
-				if( openServerMenuItem != null )
-					openServerMenuItem.doClick();
+				File folder = chooseFolder( tr( "Choose the server folder" ) );
+				if( folder != null )
+					openKnownServer( folder.getAbsolutePath() );
 			}
 			@Override
 			public void selectServer( String path )
@@ -863,27 +674,58 @@ public final class MainFrame
 				new Thread( () ->
 				{
 					String repo = entry.remoteOnly() ? entry.path() : repoFullNameForPath( entry.path() );
-					if( repo != null && jgit.WorldEvents.publish( repo, "want_to_play" ) )
-						appendDashboardActivity( "Ping sent: you want to play " + entry.name() );
-				}, "p2pmss-want-to-play" ).start();
+					if( repo != null && HostLock.wantToPlay( repo ) )
+						appendDashboardActivity( tr( "The others will be told you want to play {0}", entry.name() ) );
+					else
+						Dialogs.error( tr( "They could not be told" ), tr( "GitHub did not answer. Try again in a moment." ) );
+				}, "endershare-want-to-play" ).start();
 			}
 			@Override
-			public void cloneInvitedServer()
+			public void acceptInvitation( MinecraftDashboard.ServerEntry entry )
 			{
-				if( !TokenStore.sessionIsOpened() )
-				{
-					showError( "GitHub account required", "Sign into GitHub before cloning an invited server." );
-					showDashboardPage( MinecraftDashboard.Page.BACKUPS );
+				if( entry.invitationId() == null )
 					return;
-				}
-				if( cloneRepoBtn != null )
-					cloneRepoBtn.doClick();
+				new Thread( () ->
+				{
+					boolean accepted = GitUtils.acceptInvitationById( entry.invitationId() );
+					SwingUtilities.invokeLater( () ->
+					{
+						if( accepted )
+						{
+							GitUtils.saveRepoJoined( entry.path() );
+							app.WorldSubscriptions.subscribe( quietNickname(), entry.path() );
+							appendDashboardActivity( tr( "Invitation accepted: {0} is now one of your worlds", entry.name() ) );
+							if( worldDiscovery != null )
+								worldDiscovery.refreshNow();
+							if( worldStatusScanner != null )
+								worldStatusScanner.refreshNow();
+							refreshDashboardState();
+						}
+						else
+						{
+							showError( tr( "The invitation could not be accepted" ),
+									tr( "It may have expired. Ask {0} to invite you again.", entry.inviter() ) );
+						}
+					} );
+				}, "endershare-accept-invitation" ).start();
+			}
+			@Override
+			public void downloadWorld( MinecraftDashboard.ServerEntry entry )
+			{
+				downloadRemoteWorld( entry );
 			}
 			@Override
 			public void toggleServer()
 			{
 				toggleServerFromDashboard();
 			}
+			@Override
+			public void sendLinkChat( String text )
+			{
+				if( linkSeeker != null )
+					linkSeeker.sendChat( text );
+			}
+
 			@Override
 			public void refreshNetwork()
 			{
@@ -910,20 +752,24 @@ public final class MainFrame
 				openSelectedServerFolder();
 			}
 			@Override
-			public void openServerSettings()
-			{
-				showDashboardPage( MinecraftDashboard.Page.SETTINGS );
-			}
-			@Override
 			public void saveServerSettings( MinecraftDashboard.SettingsDraft settings )
 			{
 				saveServerSettingsFromDashboard( settings );
 			}
 			@Override
-			public void openGeneralSettings()
+			public void editOperators()
 			{
-				if( generalConfigurationsMenuItem != null )
-					generalConfigurationsMenuItem.doClick();
+				GeneralConfigurationsWindows.generalConfigurations();
+			}
+			@Override
+			public void changeLanguage( UiSettings.Language language )
+			{
+				MainFrame.this.changeLanguage( language );
+			}
+			@Override
+			public void changeTheme( UiSettings.Theme theme )
+			{
+				MainFrame.this.changeTheme( theme );
 			}
 			@Override
 			public void createRepository()
@@ -933,32 +779,18 @@ public final class MainFrame
 			@Override
 			public void signIntoGitHub()
 			{
-				if( gitSignInBtn != null )
-					gitSignInBtn.doClick();
+				MainFrame.this.signIntoGitHub();
 			}
 			@Override
 			public void signOutOfGitHub()
 			{
-				if( gitSignOutBtn != null )
-					gitSignOutBtn.doClick();
-			}
-			@Override
-			public void showGitHubProfile()
-			{
-				if( gitHubProfileBtn != null )
-					gitHubProfileBtn.doClick();
-			}
-			@Override
-			public void showInvitations()
-			{
-				if( repoInvitationsBtn != null )
-					repoInvitationsBtn.doClick();
+				TokenStore.clear();
+				refreshDashboardState();
 			}
 			@Override
 			public void inviteHost()
 			{
-				if( addHostingUserBtn != null )
-					addHostingUserBtn.doClick();
+				GitWindows.addHostingUser();
 			}
 			@Override
 			public void sendCommand( String command )
@@ -971,11 +803,6 @@ public final class MainFrame
 					else
 						ForgeUtils.sendCommand( command, serverProcess, serverWriter );
 				}
-			}
-			@Override
-			public void openWorldMap()
-			{
-				ForgeUtils.openURL( "http://localhost:8100" );
 			}
 		} );
 	}
@@ -991,61 +818,114 @@ public final class MainFrame
 	{
 		if( serverOpenedDirectory == null )
 		{
-			discoveredHost = "—";
-			setDashboardPhase( Phase.NO_SERVER, "Open or create a Minecraft server" );
+			forgetRemoteHost();
+			setDashboardPhase( Phase.NO_SERVER, "" );
+			return;
+		}
+		if( startInProgress.get() || stopInProgress.get() )
+			return;
+		if( serverIsOn )
+		{
+			forgetRemoteHost();
+			setDashboardPhase( Phase.ONLINE, lazy( "Players can come in." ) );
 			return;
 		}
 
 		NetworkDiscoverClient.DiscoveryResult discovery = NetworkDiscoverClient.surroundDiscoverStatus( networkName, actualServerPort,
 				3000 );
 		boolean remoteHostFound = discovery.found();
-		String remoteHostLabel = discovery.host();
-		if( !serverIsOn )
-		{
-			if( remoteHostFound && discovery.rosterAvailable() )
-			{
-				playerPresence.replaceSnapshot( discovery.players(), discovery.onlinePlayers(), discovery.maxPlayers() );
-			}
-			else
-			{
-				playerPresence.reset( ForgeUtils.getMaxPlayers( serverOpenedDirectory.toPath() ) );
-			}
-		}
+		String name = null;
+		String address = remoteHostFound ? withPort( discovery.host() ) : null;
+		if( remoteHostFound && discovery.rosterAvailable() )
+			playerPresence.replaceSnapshot( discovery.players(), discovery.onlinePlayers(), discovery.maxPlayers() );
+		else
+			playerPresence.reset( ForgeUtils.getMaxPlayers( serverOpenedDirectory.toPath() ) );
+
 		// El discovery UDP solo ve la LAN: sin host ahi, el escaneo consulta ademas
-		// el candado de GitHub, que es el mismo arbitro que usa START. Asi SCAN y
-		// START cuentan la misma historia cuando el peer hostea por internet
-		remoteHostTunnelAddress = null;
-		if( !serverIsOn && !remoteHostFound )
+		// el candado de GitHub, que es el mismo arbitro que usa START. Asi buscar y
+		// arrancar cuentan la misma historia cuando el otro hospeda por internet
+		if( !remoteHostFound )
 		{
 			HostLock.Status lock = cachedHostLockStatus();
 			if( lock != null && lock.locked() && !lock.mine() && !lock.stale() )
 			{
 				remoteHostFound = true;
-				remoteHostLabel = lock.hostNickname() + " (INTERNET)";
-				// El host publica junto al lease su tunel y su aforo: los invitados
-				// ven donde conectarse y cuanta gente hay sin mas canal que el candado
+				name = lock.hostNickname();
 				jgit.HostLock.HostDetails details = lock.details();
 				if( details != null )
 				{
-					remoteHostTunnelAddress = details.tunnelAddress();
+					address = details.tunnelAddress();
 					if( details.onlinePlayers() >= 0 && details.maxPlayers() > 0 )
-						remoteHostLabel += " · " + details.onlinePlayers() + "/" + details.maxPlayers();
+						playerPresence.replaceSnapshot( List.of(), details.onlinePlayers(), details.maxPlayers() );
 				}
 			}
 		}
-		discoveredHost = remoteHostFound ? remoteHostLabel : (serverIsOn ? "LOCAL PROCESS" : "—");
-		if( serverIsOn )
-			setDashboardPhase( Phase.ONLINE, "Forge is accepting players" );
-		else if( remoteHostFound )
-			setDashboardPhase( Phase.REMOTE_HOST, "Another peer is hosting this world" );
+		// La busqueda tarda segundos: si mientras tanto se ha arrancado, manda eso
+		if( serverIsOn || startInProgress.get() || stopInProgress.get() )
+			return;
+		remoteHostName = name;
+		remoteHostAddress = address;
+		if( remoteHostFound )
+			setDashboardPhase( Phase.REMOTE_HOST, name == null ? lazy( "Someone on your network has it open." )
+					: lazy( "{0} has it open.", name ) );
 		else
-			setDashboardPhase( Phase.OFFLINE, "No active host discovered" );
+			setDashboardPhase( Phase.OFFLINE, lazy( "Nobody has it open. You can start it." ) );
+	}
+
+	private void forgetRemoteHost()
+	{
+		remoteHostName = null;
+		remoteHostAddress = null;
+	}
+
+	/** Minecraft da por hecho el 25565: con ese puerto la direccion se escribe sin el. */
+	private static String withPort( String host )
+	{
+		return actualServerPort == 25565 ? host : host + ":" + actualServerPort;
+	}
+
+	/** Lo que hay que pegar en Minecraft para entrar en el mundo que esta abierto ahora, o null. */
+	private String joinAddress( PlayitAgentFile playitAgent )
+	{
+		if( dashboardPhase == Phase.REMOTE_HOST )
+			return remoteHostAddress;
+		if( !serverIsOn )
+			return null;
+		if( playitAgent != null && playitAgent.enabled && playitAgent.tunnel_address != null )
+			return playitAgent.tunnel_address;
+		return ownAddress != null ? ownAddress : localNetworkAddress();
+	}
+
+	/** Los rangos de Tailscale (100.64 a 100.127), Hamachi (25) y Radmin (26). */
+	private static boolean isVpn( java.net.InetAddress address )
+	{
+		int first = address.getAddress()[0] & 0xFF;
+		int second = address.getAddress()[1] & 0xFF;
+		return first == 25 || first == 26 || (first == 100 && second >= 64 && second < 128);
+	}
+
+	/** Direccion de esta maquina en su red: la que sirve a quien juega en casa o por VPN. */
+	private static String localNetworkAddress()
+	{
+		String result = null;
+		try
+		{
+			result = java.net.NetworkInterface.networkInterfaces()
+					.flatMap( java.net.NetworkInterface::inetAddresses )
+					.filter( address -> address instanceof java.net.Inet4Address && (address.isSiteLocalAddress() || isVpn( address )) )
+					.sorted( java.util.Comparator.comparing( address -> !isVpn( address ) ) )
+					.map( address -> withPort( address.getHostAddress() ) )
+					.findFirst().orElse( null );
+		}
+		catch( java.net.SocketException noInterfaces )
+		{
+			// Sin red no hay direccion que dar, y la interfaz lo dice
+		}
+		return result;
 	}
 
 	private volatile HostLock.Status lastHostLockStatus;
 	private volatile long lastHostLockCheckMillis;
-	/** Direccion publica del host remoto, leida del candado; null sin host por internet. */
-	private volatile String remoteHostTunnelAddress;
 
 	/**
 	 * Estado del candado de GitHub con cache de 60 segundos: el polling de fase
@@ -1096,8 +976,8 @@ public final class MainFrame
 		if( serverOpenedDirectory == null )
 		{
 			dashboardPhase = Phase.NO_SERVER;
-			dashboardPhaseDetail = "Open or create a Minecraft server";
-			discoveredHost = "—";
+			dashboardPhaseDetail = "";
+			forgetRemoteHost();
 		}
 		else
 		{
@@ -1105,15 +985,13 @@ public final class MainFrame
 			if( dashboardPhase == Phase.NO_SERVER )
 			{
 				dashboardPhase = serverIsOn ? Phase.ONLINE : Phase.OFFLINE;
-				dashboardPhaseDetail = serverIsOn ? "Forge is accepting players" : "Ready to check the network";
+				dashboardPhaseDetail = "";
 			}
 		}
 
 		refreshDashboardState();
 		fatherFrame.revalidate();
 		fatherFrame.repaint();
-		if( recentServersMenu != null )
-			recentServerListGenerator();
 		boolean configuringBackup = configurePrivateBackupAsync( false );
 		if( serverOpenedDirectory != null && !serverIsOn && !configuringBackup )
 			refreshNetworkAsync();
@@ -1125,7 +1003,8 @@ public final class MainFrame
 			dashboard.showPage( page );
 	}
 
-	private void setDashboardPhase( Phase phase, String detail )
+	/** {@code detail} es un texto o un {@link app.Texts.Message}, que cambia con el idioma. */
+	private void setDashboardPhase( Phase phase, Object detail )
 	{
 		dashboardPhase = phase;
 		dashboardPhaseDetail = detail;
@@ -1147,12 +1026,12 @@ public final class MainFrame
 		boolean loaded = serverOpenedDirectory != null;
 		boolean authenticated = TokenStore.sessionIsOpened();
 		boolean linked = loaded && linkedRepoStatusCached( serverOpenedDirectory.toPath() );
-		String account = "NOT CONNECTED";
+		String account = null;
 		if( authenticated )
 		{
 			try
 			{
-				account = TokenStore.getSavedUserData().getOrDefault( "nickname", "CONNECTED" );
+				account = TokenStore.getSavedUserData().getOrDefault( "nickname", "GitHub" );
 			}
 			catch( Exception accountReadFailure )
 			{
@@ -1180,7 +1059,9 @@ public final class MainFrame
 				ram = "—";
 			}
 		}
-		String repository = linked ? account + "/" + serverName : "NOT LINKED";
+		// El repositorio real y no «cuenta/carpeta»: un mundo compartido es de otra
+		// persona, y la carpeta de este ordenador puede llamarse de otra manera
+		String repository = linked ? repoFullNameForPath( serverPath ) : null;
 		String displayedSyncState;
 		if( !isGitHubSelected() )
 			displayedSyncState = authenticated ? "STANDBY" : "DISABLED";
@@ -1192,42 +1073,34 @@ public final class MainFrame
 			displayedSyncState = "NOT CONFIGURED".equals( syncState ) ? "READY" : syncState;
 		PlayerPresenceTracker.Snapshot presence = playerPresence.snapshot();
 
+		PlayitAgentFile playitAgent = loaded ? PlayitAgentFile.load( serverOpenedDirectory.toPath() ) : null;
+
 		MinecraftDashboard.State dashboardState = new MinecraftDashboard.State(
 				loaded,
 				loaded ? dashboardPhase : Phase.NO_SERVER,
-				loaded ? dashboardPhaseDetail : "Open or create a Minecraft server",
+				loaded ? dashboardPhaseDetail.toString() : "",
 				serverName,
 				serverPath,
-				discoveredHost,
+				remoteHostName,
+				joinAddress( playitAgent ),
 				port,
 				ram,
 				networkName,
-				(loaded ? LoaderKind.detect( serverOpenedDirectory.toPath() ).displayName().toUpperCase() : "FORGE") + " / JAVA 21",
+				loaded ? LoaderKind.detect( serverOpenedDirectory.toPath() ).displayName() : null,
 				presence.players(),
 				presence.onlineCount(),
 				presence.maxPlayers(),
-				isGitHubSelected(),
 				authenticated,
 				linked,
 				account,
 				repository,
 				displayedSyncState,
-				lastSync,
-				dashboardError,
+				linked ? lastConfirmedCopy : null,
+				dashboardError.toString(),
 				decoratedRecentServers() );
 		dashboard.setState( dashboardState );
-		PlayitAgentFile playitAgent = loaded ? PlayitAgentFile.load( serverOpenedDirectory.toPath() ) : null;
-		boolean publicUrlEnabled = playitAgent != null && playitAgent.enabled;
-		String publicUrlAddress = playitAgent == null ? null : playitAgent.tunnel_address;
-		// Con un host remoto, la direccion buena es la que ese host publico en el
-		// candado: es la que los invitados deben copiar para conectarse
-		if( dashboardPhase == Phase.REMOTE_HOST && remoteHostTunnelAddress != null )
-		{
-			publicUrlEnabled = true;
-			publicUrlAddress = remoteHostTunnelAddress;
-		}
-		dashboard.showPublicUrl( publicUrlEnabled, publicUrlAddress );
-		dashboard.showWorldMap( loaded && blueMapInstalled( serverOpenedDirectory.toPath() ), serverIsOn );
+		dashboard.showLocalAddress( serverIsOn ? localNetworkAddress() : null );
+		dashboard.showPublicUrl( playitAgent != null && playitAgent.enabled, playitAgent == null ? null : playitAgent.tunnel_address );
 		turnOnOffBtn = dashboard.primaryActionButton();
 		consoleArea = dashboard.consoleArea();
 	}
@@ -1235,6 +1108,9 @@ public final class MainFrame
 	// ---- FASE 7 — Actualizador -----------------------------------------------
 
 	private volatile String lastOfferedUpdateVersion = null;
+	/** Sin sesion GitHub da 60 consultas por hora a TODA la casa: una por minuto las gastaba enteras. */
+	private static final int ANONYMOUS_UPDATE_CHECK_MINUTES = 10;
+	private int minutesSinceUpdateCheck = 0;
 
 	/**
 	 * Comprobacion de version contra las releases publicas de GitHub: una al
@@ -1245,50 +1121,39 @@ public final class MainFrame
 	private void checkForUpdatesAsync()
 	{
 		runUpdateCheck();
-		javax.swing.Timer periodicUpdateCheck = new javax.swing.Timer( 60 * 1000, event -> runUpdateCheck() );
+		javax.swing.Timer periodicUpdateCheck = new javax.swing.Timer( 60 * 1000, event ->
+		{
+			minutesSinceUpdateCheck++;
+			if( TokenStore.sessionIsOpened() || minutesSinceUpdateCheck >= ANONYMOUS_UPDATE_CHECK_MINUTES )
+				runUpdateCheck();
+		} );
 		periodicUpdateCheck.setRepeats( true );
 		periodicUpdateCheck.start();
 	}
 
 	private void runUpdateCheck()
 	{
+		minutesSinceUpdateCheck = 0;
 		Thread checker = new Thread( () -> app.UpdateChecker.findNewerRelease().ifPresent( release -> SwingUtilities.invokeLater( () ->
 		{
 			if( release.version().equals( lastOfferedUpdateVersion ) )
 				return;
 			lastOfferedUpdateVersion = release.version();
-			String[] options = {"UPDATE NOW", "LATER"};
-			int choice = JOptionPane.showOptionDialog(
-					frame,
-					"Endershare " + release.version() + " is available (you are running " + app.UpdateChecker.currentVersion() + ").\n"
-							+ "The app downloads the installer, closes itself and opens the installer for you.",
-					"Update available",
-					JOptionPane.YES_NO_OPTION,
-					JOptionPane.INFORMATION_MESSAGE,
-					null,
-					options,
-					options[0] );
-			if( choice != JOptionPane.YES_OPTION )
-				return;
+			// Actualizar cierra la aplicacion: si hay un mundo abierto se dice que se
+			// para con el ciclo completo (copia confirmada y mundo libre)
+			String message = tr( "You have {0}. It downloads, closes Endershare and opens the new version.", app.UpdateChecker.currentVersion() );
 			if( serverIsOn )
+				message += "\n\n" + tr( "Your world is running: it is stopped and copied to GitHub first. Nothing is lost." );
+			if( !Dialogs.confirm( tr( "Endershare {0} is available", release.version() ), message, tr( "Update now" ) ) )
 			{
-				// Actualizar mientras se hostea: aviso explicito de que el mundo se
-				// cierra con el ciclo completo (backup verificado + lock liberado)
-				int confirmed = JOptionPane.showConfirmDialog( frame,
-						"You are hosting right now. The update downloads in the background and\n"
-								+ "then the world is stopped, fully backed up to GitHub and the host lock\n"
-								+ "released — the app closes itself and the installer opens. Nothing is lost.",
-						"Safe update", JOptionPane.OK_CANCEL_OPTION, JOptionPane.INFORMATION_MESSAGE );
-				if( confirmed != JOptionPane.OK_OPTION )
+				if( serverIsOn )
 				{
-					// Que se lo vuelva a ofrecer en el siguiente chequeo
-					lastOfferedUpdateVersion = null;
 					app.Log.event( "UPDATER", "Actualizacion a " + release.version() + " aplazada por estar hosteando" );
-					return;
 				}
+				return;
 			}
 			startSelfUpdate( release );
-		} ) ), "p2pmss-update-check" );
+		} ) ), "endershare-update-check" );
 		checker.setDaemon( true );
 		checker.start();
 	}
@@ -1301,7 +1166,7 @@ public final class MainFrame
 	 */
 	private void startSelfUpdate( app.UpdateChecker.ReleaseInfo release )
 	{
-		appendDashboardActivity( "Downloading update " + release.version() + " in the background…" );
+		appendDashboardActivity( tr( "Downloading Endershare {0}", release.version() ) );
 		Thread downloader = new Thread( () ->
 		{
 			java.nio.file.Path installer = null;
@@ -1322,10 +1187,10 @@ public final class MainFrame
 			pendingInstallerToLaunch = installer;
 			SwingUtilities.invokeLater( () ->
 			{
-				appendDashboardActivity( "Update " + release.version() + " downloaded; closing to install" );
+				appendDashboardActivity( tr( "Endershare {0} downloaded. Closing to install it", release.version() ) );
 				saveAndClose();
 			} );
-		}, "p2pmss-update-download" );
+		}, "endershare-update-download" );
 		downloader.setDaemon( true );
 		downloader.start();
 	}
@@ -1335,6 +1200,8 @@ public final class MainFrame
 	private volatile String linkedRepoCacheKey = null;
 	private volatile boolean linkedRepoCacheValue = false;
 	private volatile long linkedRepoCacheAtMillis = 0;
+	/** Hora de lo ultimo que GitHub ha confirmado de este mundo. */
+	private volatile Instant lastConfirmedCopy = null;
 
 	/**
 	 * El refresco del dashboard corre cada pocos segundos y cada apertura de JGit
@@ -1351,32 +1218,16 @@ public final class MainFrame
 		boolean linked = GitUtils.repoExistInPath( serverDirectory ) && GitUtils.hasRemoteOrigin( serverDirectory );
 		linkedRepoCacheKey = key;
 		linkedRepoCacheValue = linked;
+		lastConfirmedCopy = linked ? GitUtils.lastConfirmedCopy( serverDirectory ) : null;
 		linkedRepoCacheAtMillis = now;
 		return linked;
 	}
 
-	/**
-	 * Cierto cuando hay un jar de BlueMap en la carpeta mods del servidor. Salida
-	 * unica con variable result en vez de do-while: el break pertenece al for.
-	 */
-	private static boolean blueMapInstalled( Path serverDirectory )
+	/** Tras vincular, copiar o traer un mundo: lo que se sabia de su repositorio ya no vale. */
+	private void forgetRepositoryCaches()
 	{
-		boolean result = false;
-		File[] mods = serverDirectory.resolve( "mods" ).toFile().listFiles();
-		// listFiles() devuelve null si mods no existe o no se puede leer
-		if( mods != null )
-		{
-			for( File mod : mods )
-			{
-				String name = mod.getName().toLowerCase();
-				if( name.startsWith( "bluemap" ) && name.endsWith( ".jar" ) )
-				{
-					result = true;
-					break;
-				}
-			}
-		}
-		return result;
+		linkedRepoCacheAtMillis = 0;
+		repoNameByPath.clear();
 	}
 
 	private volatile List<MinecraftDashboard.ServerEntry> recentServersCache = null;
@@ -1439,10 +1290,9 @@ public final class MainFrame
 			String name = directory.getName().isBlank() ? path : directory.getName();
 			boolean selected = serverOpenedDirectory != null
 					&& directory.getAbsolutePath().equals( serverOpenedDirectory.getAbsolutePath() );
-			String detail = ForgeUtils.hasServerStartupCommand( directory.toPath() )
-					? LoaderKind.detect( directory.toPath() ).displayName().toUpperCase() + " READY"
-					: "MISSING STARTUP SCRIPT";
-			entries.add( new MinecraftDashboard.ServerEntry( name, path, detail, selected ) );
+			Kind kind = ForgeUtils.hasServerStartupCommand( directory.toPath() ) ? Kind.LOCAL : Kind.BROKEN;
+			String loader = LoaderKind.detect( directory.toPath() ).displayName();
+			entries.add( new MinecraftDashboard.ServerEntry( name, path, loader, kind, selected, null, null, null ) );
 		}
 		recentServersCache = entries;
 		recentServersCacheKey = cacheKey;
@@ -1491,56 +1341,80 @@ public final class MainFrame
 		{
 			String repo = repoFullNameForPath( entry.path() );
 			MinecraftDashboard.ServerEntry enriched = entry;
-			if( repo != null )
+			// El mundo que corre en esta maquina esta abierto lo sepa GitHub o no: sin
+			// sesion, el escaner no contesta y la lista lo daba por libre
+			if( entry.selected() && serverIsOn )
+			{
+				if( repo != null )
+					coveredRepos.add( repo );
+				enriched = new MinecraftDashboard.ServerEntry( entry.name(), entry.path(), entry.loader(), entry.kind(),
+						true, hostedHere( Path.of( entry.path() ) ), null, null );
+			}
+			else if( repo != null )
 			{
 				coveredRepos.add( repo );
 				var status = worldStatusScanner.statusOf( repo ).orElse( null );
 				if( status != null )
 				{
-					enriched = new MinecraftDashboard.ServerEntry( entry.name(), entry.path(), entry.detail(),
-							entry.selected(), worldStatusLine( status ), connectAddressOf( status ), false );
+					enriched = new MinecraftDashboard.ServerEntry( entry.name(), entry.path(), entry.loader(), entry.kind(),
+							entry.selected(), worldOf( status ), null, null );
 				}
 			}
 			decorated.add( enriched );
 		}
-		// Mundos suscritos sin copia local: se ven (y se puede copiar su IP si
-		// estan vivos) aunque nunca se hayan clonado en esta maquina
+		// Mundos suscritos o descubiertos en GitHub sin copia local: se ven (y se
+		// puede copiar su IP si estan vivos) aunque nunca se hayan clonado aqui
+		java.util.LinkedHashMap<String, Kind> remoteWorlds = new java.util.LinkedHashMap<>();
 		for( String repo : app.WorldSubscriptions.all( quietNickname() ) )
+			remoteWorlds.put( repo, Kind.SHARED_REMOTE );
+		for( jgit.WorldDiscovery.World world : discoveredWorlds() )
 		{
+			remoteWorlds.put( world.repoFullName(),
+					world.access() == jgit.WorldDiscovery.Access.OWNER ? Kind.OWN_REMOTE : Kind.SHARED_REMOTE );
+		}
+		for( java.util.Map.Entry<String, Kind> remote : remoteWorlds.entrySet() )
+		{
+			String repo = remote.getKey();
 			if( coveredRepos.contains( repo ) )
 				continue;
+			coveredRepos.add( repo );
 			var status = worldStatusScanner.statusOf( repo ).orElse( null );
-			String name = repo.contains( "/" ) ? repo.substring( repo.indexOf( '/' ) + 1 ) : repo;
-			decorated.add( new MinecraftDashboard.ServerEntry( name, repo, "REMOTE WORLD", false,
-					status == null ? "CHECKING…" : worldStatusLine( status ),
-					status == null ? null : connectAddressOf( status ), true ) );
+			decorated.add( new MinecraftDashboard.ServerEntry( worldNameOf( repo ), repo, null, remote.getValue(), false,
+					status == null ? null : worldOf( status ), null, null ) );
+		}
+		// Invitaciones pendientes: tarjeta con ACCEPT; al aceptar pasa a ser un mundo mas
+		for( jgit.WorldDiscovery.Invitation invitation : pendingInvitations() )
+		{
+			if( coveredRepos.contains( invitation.repoFullName() ) )
+				continue;
+			decorated.add( new MinecraftDashboard.ServerEntry( worldNameOf( invitation.repoFullName() ), invitation.repoFullName(),
+					null, Kind.INVITATION, false, null, invitation.inviter(), invitation.id() ) );
 		}
 		return decorated;
 	}
 
-	private static String worldStatusLine( app.WorldStatusScanner.WorldStatus status )
+	/** El mundo abierto en esta maquina, con lo que ya se sabe sin preguntar a GitHub. */
+	private MinecraftDashboard.World hostedHere( Path server )
 	{
-		String result;
-		if( !status.hosted() )
-		{
-			result = "FREE TO HOST";
-		}
-		else
-		{
-			result = status.mine() ? "LIVE · you are hosting" : "LIVE · " + status.hostNickname() + " hosting";
-			jgit.HostLock.HostDetails details = status.details();
-			if( details != null && details.onlinePlayers() >= 0 && details.maxPlayers() > 0 )
-				result += " · " + details.onlinePlayers() + "/" + details.maxPlayers();
-			if( details != null && details.minecraftVersion() != null )
-				result += " · MC " + details.minecraftVersion();
-		}
-		return result;
+		PlayerPresenceTracker.Snapshot presence = playerPresence.snapshot();
+		PlayitAgentFile agent                   = PlayitAgentFile.load( server );
+		String address                          = agent != null && agent.enabled ? agent.tunnel_address : null;
+		return new MinecraftDashboard.World( true, true, quietNickname(), presence.onlineCount(), presence.maxPlayers(),
+				ForgeUtils.getMinecraftVersion( server ), address );
 	}
 
-	private static String connectAddressOf( app.WorldStatusScanner.WorldStatus status )
+	private static String worldNameOf( String repoFullName )
 	{
-		jgit.HostLock.HostDetails details = status.details();
-		return status.hosted() && details != null ? details.tunnelAddress() : null;
+		return repoFullName.contains( "/" ) ? repoFullName.substring( repoFullName.indexOf( '/' ) + 1 ) : repoFullName;
+	}
+
+	private static MinecraftDashboard.World worldOf( app.WorldStatusScanner.WorldStatus status )
+	{
+		if( !status.hosted() )
+			return MinecraftDashboard.World.free();
+		jgit.HostLock.HostDetails details = status.details() == null ? jgit.HostLock.HostDetails.empty() : status.details();
+		return new MinecraftDashboard.World( true, status.mine(), status.hostNickname(), details.onlinePlayers(), details.maxPlayers(),
+				details.minecraftVersion(), details.tunnelAddress() );
 	}
 
 	/**
@@ -1576,7 +1450,7 @@ public final class MainFrame
 			boolean listed = address != null && app.ServersDat.upsertServer(
 					minecraftDirectory.resolve( "servers.dat" ), "Endershare · " + entry.name(), address );
 			if( listed )
-				appendDashboardActivity( entry.name() + " added to the in-game Multiplayer list" );
+				appendDashboardActivity( tr( "{0} is now in your Minecraft server list", entry.name() ) );
 
 			// 2. Con el juego YA abierto no se puede entrar solo: se ofrece cerrar.
 			// El proceso del server hosteado por esta app queda excluido SIEMPRE
@@ -1586,23 +1460,23 @@ public final class MainFrame
 				String runningVersion = runningClient.get().versionId();
 				boolean sameVersion = version != null && runningVersion != null && runningVersion.contains( version );
 				String message = sameVersion
-						? "Minecraft is already open.\nThe server is now in your Multiplayer list.\n\nClose Minecraft and rejoin "
-								+ entry.name() + " directly?"
-						: "Minecraft is open with " + (runningVersion == null ? "another version" : runningVersion)
-								+ ", but " + entry.name() + " runs " + version + ".\n\nClose Minecraft and join with the right version?";
-				int choice = optionDialogOnEdt( "Minecraft is running", message,
-						new Object[]{"CLOSE & JOIN", "KEEP PLAYING"} );
-				if( choice != 0 )
+						? tr( "{0} is already in your Minecraft server list. To go straight in, Minecraft has to close and open again.", entry.name() )
+						: tr( "You have {0} open and {1} uses {2}. Minecraft has to close and open again with the right version.",
+								runningVersion == null ? tr( "another version" ) : runningVersion, entry.name(),
+								version == null ? tr( "another version" ) : version );
+				boolean close = Dialogs.choose( tr( "Minecraft is already open" ), message, null, ButtonKind.PRIMARY,
+						tr( "Close it and go in" ), tr( "Leave it open" ) ) == 0;
+				if( !close )
 				{
-					appendDashboardActivity( "Join postponed: Minecraft stays open — the server is in your Multiplayer list" );
+					appendDashboardActivity( tr( "Minecraft stays open. The world is in your server list" ) );
 					return;
 				}
 				if( !app.RunningMinecraftClient.close( runningClient.get().pid() ) )
 				{
-					appendDashboardActivity( "Minecraft could not be closed — join it from the Multiplayer list" );
+					appendDashboardActivity( tr( "Minecraft could not be closed. Go in from its server list" ) );
 					return;
 				}
-				appendDashboardActivity( "Minecraft closed to rejoin with the right version" );
+				appendDashboardActivity( tr( "Minecraft closed to open it with the right version" ) );
 			}
 
 			if( version == null )
@@ -1611,8 +1485,8 @@ public final class MainFrame
 				// abierto y direccion copiada, como el flujo clasico
 				boolean opened = app.MinecraftLauncher.openLauncher();
 				appendDashboardActivity( opened
-						? "Launcher opened — world version unknown, pick it manually (address copied)"
-						: "Minecraft launcher not found on this machine" );
+						? tr( "Launcher open. Choose the version by hand: the address is copied" )
+						: tr( "The Minecraft launcher is not on this computer" ) );
 				return;
 			}
 
@@ -1628,10 +1502,11 @@ public final class MainFrame
 			}
 			else if( candidates.size() > 1 )
 			{
-				String chosen = versionDialogOnEdt( entry.name(), version, candidates );
+				String chosen = Dialogs.select( tr( "Which Minecraft do you want to use?" ),
+						tr( "{0} uses {1}. These versions you have can go in.", entry.name(), version ), tr( "Play" ), candidates );
 				if( chosen == null )
 				{
-					appendDashboardActivity( "Join cancelled" );
+					appendDashboardActivity( tr( "You did not go in" ) );
 					return;
 				}
 				baseVersion = chosen;
@@ -1639,32 +1514,58 @@ public final class MainFrame
 					app.MinecraftLauncher.rememberJoinVersion( repo, chosen );
 			}
 
-			// 4. Quick play: version heredada con --quickPlayMultiplayer para que
+			// 4. Mods del mundo: un server Forge/NeoForge exige que el cliente lleve
+			// exactamente sus mods, asi que con copia local el perfil usa una carpeta
+			// de juego propia con los mods del server sincronizados. Fabric se queda
+			// como estaba: sus servers suelen llevar mods solo de servidor y el
+			// jugador tiene los suyos de cliente en la carpeta por defecto
+			Path gameDirectory = null;
+			if( !entry.remoteOnly() && app.MinecraftLauncher.isModdedVersion( baseVersion, version )
+					&& LoaderKind.detect( Path.of( entry.path() ) ) != LoaderKind.FABRIC
+					&& app.ClientMods.worldHasMods( Path.of( entry.path() ) ) )
+			{
+				gameDirectory = app.MinecraftLauncher.worldGameDirectory( minecraftDirectory, entry.name() );
+				try
+				{
+					app.ClientMods.Sync synced = app.ClientMods.sync( Path.of( entry.path() ), gameDirectory );
+					appendDashboardActivity( tr( "Mods of {0} ready: {1} in total, {2} new, {3} removed", entry.name(), synced.total(),
+							synced.copied(), synced.removed() ) );
+				}
+				catch( IOException syncFailure )
+				{
+					app.Log.event( "MC_LAUNCHER", "No se pudieron sincronizar los mods del cliente", syncFailure );
+					appendDashboardActivity( tr( "The mods could not be copied. Going in with the ones already there" ) );
+				}
+			}
+
+			// 5. Quick play: version heredada con --quickPlayMultiplayer para que
 			// el juego arranque dentro del server; sin direccion (mundo libre) el
 			// perfil apunta a la version elegida a secas
 			boolean quickPlay = address != null
 					&& app.MinecraftLauncher.writeQuickPlayVersion( minecraftDirectory, baseVersion, address );
 			String profileVersion = quickPlay ? app.MinecraftLauncher.QUICK_PLAY_VERSION_ID : baseVersion;
 			boolean profileReady = app.MinecraftLauncher.upsertProfile(
-					app.MinecraftLauncher.defaultProfilesFile(), entry.name(), profileVersion );
+					app.MinecraftLauncher.defaultProfilesFile(), entry.name(), profileVersion, gameDirectory );
 			boolean launcherOpened = app.MinecraftLauncher.openLauncher();
 
 			String summary;
 			if( launcherOpened )
 			{
-				summary = quickPlay
-						? "Launcher opened — press PLAY and you will spawn inside " + entry.name()
-						: "Launcher opened" + (profileReady ? " with profile MC " + baseVersion : "")
-								+ (listed ? " — the server is in your Multiplayer list" : "");
+				if( quickPlay )
+					summary = tr( "Launcher open. Press play and you appear inside {0}", entry.name() );
+				else if( profileReady )
+					summary = tr( "Launcher open with Minecraft {0}", baseVersion );
+				else
+					summary = tr( "Launcher open" );
 			}
 			else
 			{
 				summary = address != null
-						? "Minecraft launcher not found — server address copied to the clipboard"
-						: "Minecraft launcher not found on this machine";
+						? tr( "The Minecraft launcher is not on this computer. The address is copied" )
+						: tr( "The Minecraft launcher is not on this computer" );
 			}
 			appendDashboardActivity( summary );
-		}, "p2pmss-play-world" ).start();
+		}, "endershare-play-world" ).start();
 	}
 
 	/** PIDs que el detector de cliente debe ignorar: esta app y su server hosteado. */
@@ -1681,41 +1582,6 @@ public final class MainFrame
 		return excluded;
 	}
 
-	/** Corre fuera del EDT: opcion elegida (indice) o CLOSED_OPTION. */
-	private int optionDialogOnEdt( String title, String message, Object[] options )
-	{
-		final int[] selection = {JOptionPane.CLOSED_OPTION};
-		try
-		{
-			SwingUtilities.invokeAndWait( () -> selection[0] = JOptionPane.showOptionDialog( frame, message, title,
-					JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, null, options, options[0] ) );
-		}
-		catch( Exception dialogFailure )
-		{
-			// Sin dialogo (headless o EDT roto) se responde "no": el camino seguro
-		}
-		return selection[0];
-	}
-
-	/** Corre fuera del EDT: version elegida para entrar, o null si cancela. */
-	private String versionDialogOnEdt( String worldName, String minecraftVersion, java.util.List<String> candidates )
-	{
-		final Object[] chosen = {null};
-		try
-		{
-			SwingUtilities.invokeAndWait( () -> chosen[0] = JOptionPane.showInputDialog( frame,
-					"Join " + worldName + " (Minecraft " + minecraftVersion + ") with:",
-					"Choose game version", JOptionPane.QUESTION_MESSAGE, null,
-					candidates.toArray(), candidates.get( 0 ) ) );
-		}
-		catch( Exception dialogFailure )
-		{
-			// Sin dialogo, la vanilla exacta es siempre una eleccion valida
-			chosen[0] = minecraftVersion;
-		}
-		return (String) chosen[0];
-	}
-
 	private static void copyAddressToClipboard( String address )
 	{
 		try
@@ -1725,7 +1591,7 @@ public final class MainFrame
 		}
 		catch( Exception clipboardFailure )
 		{
-			// Sin portapapeles no se corta el flujo: la IP tambien esta en COPY IP
+			// Sin portapapeles no se corta el flujo: la direccion tambien esta en pantalla
 		}
 	}
 
@@ -1741,7 +1607,7 @@ public final class MainFrame
 			actualServerPort = ForgeUtils.getServerPort( candidate.toPath() );
 			playerPresence.reset( ForgeUtils.getMaxPlayers( candidate.toPath() ) );
 			dashboardPhase = Phase.OFFLINE;
-			dashboardPhaseDetail = "Ready to check the network";
+			dashboardPhaseDetail = "";
 		}
 	}
 
@@ -1750,14 +1616,14 @@ public final class MainFrame
 		File candidate = new File( path );
 		if( !candidate.isDirectory() || !ForgeUtils.hasServerStartupCommand( candidate.toPath() ) )
 		{
-			showError( "Invalid server folder", "The selected folder does not contain a supported Forge or Fabric server." );
+			showError( tr( "There is no server in that folder" ), tr( "Choose the folder of a Forge, NeoForge or Fabric server." ) );
 			return;
 		}
 		if( serverOpenedDirectory != null
 				&& !candidate.getAbsoluteFile().equals( serverOpenedDirectory.getAbsoluteFile() )
-				&& (serverIsOn || dashboardPhase.isBusy()) )
+				&& (serverIsOn || startInProgress.get() || stopInProgress.get() || dashboardPhase.isBusy()) )
 		{
-			showError( "Server switch unavailable", "Wait for the current server operation to finish before opening another server." );
+			showError( tr( "Another world is in use" ), tr( "Stop it, or wait for it to finish, before opening a different one." ) );
 			return;
 		}
 		serverOpenedDirectory = candidate;
@@ -1765,15 +1631,14 @@ public final class MainFrame
 		actualServerPort = ForgeUtils.getServerPort( candidate.toPath() );
 		playerPresence.reset( ForgeUtils.getMaxPlayers( candidate.toPath() ) );
 		dashboardPhase = Phase.OFFLINE;
-		dashboardPhaseDetail = "Ready to check the network";
-		discoveredHost = "—";
+		dashboardPhaseDetail = "";
+		forgetRemoteHost();
 		syncState = "NOT CONFIGURED";
-		lastSync = "—";
 		dashboardError = "";
 		rememberRecentServer( candidate );
 		openServerOptions( contentPane );
 		showDashboardPage( MinecraftDashboard.Page.OVERVIEW );
-		appendDashboardActivity( LoaderKind.detect( candidate.toPath() ).displayName() + " server opened: " + candidate.getName() );
+		appendDashboardActivity( tr( "{0} opened", candidate.getName() ) );
 	}
 
 	private void rememberRecentServer( File serverDirectory )
@@ -1807,7 +1672,7 @@ public final class MainFrame
 		catch( IOException writeFailure )
 		{
 			app.Log.event( "UI", "La lista de servidores recientes no pudo guardarse", writeFailure );
-			showError( "Recent servers", "The recent server list could not be updated." );
+			showError( tr( "The list of worlds could not be saved" ), tr( "Check the permissions of {0}", app.AppPaths.data() ) );
 		}
 	}
 
@@ -1817,7 +1682,6 @@ public final class MainFrame
 	{
 		if( serverOpenedDirectory == null )
 		{
-			showError( "No server selected", "Open or create a Forge server before starting it." );
 			showDashboardPage( MinecraftDashboard.Page.SERVERS );
 			return;
 		}
@@ -1829,128 +1693,217 @@ public final class MainFrame
 
 	private void startServerFromDashboard()
 	{
-		setDashboardPhase( Phase.DISCOVERING, "Checking whether another peer is already hosting" );
-		appendDashboardActivity( "Checking the P2P network before start" );
+		if( serverIsOn || stopInProgress.get() || !startInProgress.compareAndSet( false, true ) )
+			return;
+		setDashboardPhase( Phase.DISCOVERING, lazy( "Checking that nobody else has it open." ) );
 		new Thread( () ->
 		{
-			String networkDiscoveryResult = NetworkDiscoverClient.surroundDiscoverIOException( networkName, actualServerPort, 3000 );
-			if( !"NotFound".equals( networkDiscoveryResult ) )
-			{
-				discoveredHost = networkDiscoveryResult;
-				setDashboardPhase( Phase.REMOTE_HOST, "Another peer is already hosting this world" );
-				SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( frame,
-						"Another peer is already hosting this server at " + networkDiscoveryResult + ".",
-						"Remote host active", JOptionPane.INFORMATION_MESSAGE ) );
-				return;
-			}
-
 			try
 			{
-				activeHostLockRepo = null;
-				if( isGitHubSelected() )
-				{
-					if( !TokenStore.sessionIsOpened() )
-					{
-						syncState = "AUTH REQUIRED";
-						setDashboardFailure( "Sign into GitHub before starting this protected world." );
-						return;
-					}
-					// El lock de GitHub arbitra el hosting por internet; el discovery UDP de
-					// arriba solo ve peers dentro de la misma LAN virtual
-					if( GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() )
-							&& !acquireHostLockForStart( GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() ) ) )
-					{
-						return;
-					}
-					setDashboardPhase( Phase.SYNCING, "Confirming the automatic private GitHub backup" );
-					syncState = GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() ) ? "PUSHING" : "INITIALIZING";
-					GitUtils.PrivateBackupSetupResult setup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(),
-							getServerName() );
-					if( !setup.success() )
-					{
-						syncState = "FAILED";
-						setDashboardFailure( "Private GitHub backup failed: " + setup.message() );
-						return;
-					}
-					syncState = "UP TO DATE";
-					lastSync = setup.alreadyLinked() ? "PUSH CONFIRMED" : "INITIAL PUSH";
-					appendDashboardActivity( setup.message() );
-					// Todo mundo que este usuario hostea queda suscrito: el escaner lo
-					// vigilara aunque manana lo hostee otro peer
-					app.WorldSubscriptions.subscribe( quietNickname(),
-							GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() ) );
-					// Server recién vinculado: el repo no existía al comprobar el lock arriba
-					if( activeHostLockRepo == null
-							&& !acquireHostLockForStart( GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() ) ) )
-					{
-						return;
-					}
-				}
-				if( isGitHubSelected() && GitUtils.repoExistInPath( serverOpenedDirectory.toPath() ) )
-				{
-					setDashboardPhase( Phase.SYNCING, "Pulling the latest confirmed world from GitHub" );
-					syncState = "PULLING";
-					refreshDashboardState();
-					// El backup de arriba acaba de dejar el arbol limpio: el pull se salta
-					// su status (recorrido completo del mundo) para no pagar dos veces
-					if( !TokenStore.sessionIsOpened() || !GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() )
-							|| !GitUtils.pull( serverOpenedDirectory.toPath(), true ) )
-					{
-						syncState = "FAILED";
-						setDashboardFailure(
-								"GitHub synchronization failed. The server was not started to avoid using an outdated world. Try PULL WORLD to repair synchronization." );
-						return;
-					}
-					syncState = "UP TO DATE";
-					lastSync = "PULL CONFIRMED";
-					appendDashboardActivity( "Latest GitHub world pulled successfully" );
-				}
-
-				setDashboardPhase( Phase.STARTING, "Launching the Forge startup script" );
-				playerPresence.reset( ForgeUtils.getMaxPlayers( serverOpenedDirectory.toPath() ) );
-				serverProcess = ForgeUtils.executeMinecraftServer( serverOpenedDirectory.toPath() );
-				if( serverProcess == null )
-					throw new IOException( "Minecraft startup command failed" );
-				worldSessionDirty = true;
-
-				SwingUtilities.invokeLater( () ->
-				{
-					serverIsOn = true;
-					discoveredHost = "LOCAL PROCESS";
-					consoleArea = dashboard.consoleArea();
-					if( !consoleArea.getText().isBlank() )
-						consoleArea.append( "\n" );
-					consoleArea.append( "[p2pmss] Starting " + getServerName() + "…\n" );
-					serverWriter = ForgeUtils.configureServerWriter( serverProcess, serverWriter );
-					consoleThread = ForgeUtils.getServerOutputs( serverProcess, consoleArea, this::handleServerOutputLine );
-					dashboard.markServerStarted();
-					appendDashboardActivity( "Forge process started; waiting for server readiness" );
-					setDashboardPhase( Phase.STARTING, "Forge is loading the world; waiting for the Done signal" );
-				} );
+				startServer();
 			}
-			catch( Exception startFailure )
+			finally
 			{
-				app.Log.event( "SERVER_LIFECYCLE", "El arranque del servidor de Minecraft fallo", startFailure );
-				setDashboardFailure( "The Minecraft server could not be started. Check Java and the startup script." );
+				// Encolado detras de lo que deja el server en marcha: entre medias nadie
+				// ve un mundo «ni arrancando ni arrancado»
+				SwingUtilities.invokeLater( () -> startInProgress.set( false ) );
 			}
-		}, "p2pmss-dashboard-start" ).start();
+		}, "endershare-dashboard-start" ).start();
+	}
+
+	/** El arranque entero, fuera del hilo de la interfaz. */
+	private void startServer()
+	{
+		String networkDiscoveryResult = NetworkDiscoverClient.surroundDiscoverIOException( networkName, actualServerPort, 3000 );
+		if( !"NotFound".equals( networkDiscoveryResult ) )
+		{
+			remoteHostName = null;
+			remoteHostAddress = withPort( networkDiscoveryResult );
+			setDashboardPhase( Phase.REMOTE_HOST, lazy( "Someone on your network has it open." ) );
+			Dialogs.info( tr( "Someone already has it open" ), tr( "You can go in at {0}.", withPort( networkDiscoveryResult ) ) );
+			return;
+		}
+
+		try
+		{
+			activeHostLockRepo = null;
+			ownAddress = null;
+			if( isGitHubSelected() )
+			{
+				if( !TokenStore.sessionIsOpened() )
+				{
+					syncState = "AUTH REQUIRED";
+					setDashboardFailure( lazy( "Sign in to GitHub before starting: this world has its copy there." ) );
+					return;
+				}
+				// SINCRONIZAR ANTES DE SUBIR. Hasta aqui se empujaba primero y se
+				// bajaba despues: una copia desfasada commiteaba su disco antes de
+				// enterarse de que iba por detras, y ese commit convertia un desfase
+				// inocuo en una divergencia irreversible (el mundo es binario y no
+				// hay fusion posible). Clasificar primero cuesta un fetch y evita la
+				// clase entera de problemas
+				if( GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() )
+						&& !alignWithRemoteBeforeStart( serverOpenedDirectory.toPath() ) )
+				{
+					return;
+				}
+				// El lock de GitHub arbitra el hosting por internet; el discovery UDP de
+				// arriba solo ve peers dentro de la misma LAN virtual
+				if( GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() )
+						&& !acquireHostLockForStart( GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() ) ) )
+				{
+					return;
+				}
+				setDashboardPhase( Phase.SYNCING, lazy( "Checking the copy on GitHub." ) );
+				syncState = GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() ) ? "PUSHING" : "INITIALIZING";
+				// Con autoridad de host: el alineamiento de arriba ya paso y el lock
+				// de GitHub es nuestro, asi que esta maquina manda sobre el mundo
+				GitUtils.PrivateBackupSetupResult setup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(),
+						getServerName(), true );
+				if( !setup.success() )
+				{
+					// No se suelta: lo de aqui no ha llegado a GitHub, y otro lo abriria sobre el viejo
+					syncState = "FAILED";
+					setDashboardFailure( lazy( "The copy on GitHub failed: {0}", setup.message() ) );
+					return;
+				}
+				syncState = "UP TO DATE";
+				forgetRepositoryCaches();
+				appendDashboardActivity( setup.message() );
+				// Todo mundo que este usuario hostea queda suscrito: el escaner lo
+				// vigilara aunque manana lo hostee otro peer
+				app.WorldSubscriptions.subscribe( quietNickname(),
+						GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() ) );
+				// Server recién vinculado: el repo no existía al comprobar el lock arriba
+				if( activeHostLockRepo == null
+						&& !acquireHostLockForStart( GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() ) ) )
+				{
+					return;
+				}
+			}
+			if( isGitHubSelected() && GitUtils.repoExistInPath( serverOpenedDirectory.toPath() ) )
+			{
+				setDashboardPhase( Phase.SYNCING, lazy( "Downloading the latest copy." ) );
+				syncState = "PULLING";
+				refreshDashboardState();
+				// El backup de arriba acaba de dejar el arbol limpio: el pull se salta
+				// su status (recorrido completo del mundo) para no pagar dos veces
+				if( !TokenStore.sessionIsOpened() || !GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() )
+						|| !GitUtils.pull( serverOpenedDirectory.toPath(), true ) )
+				{
+					syncState = "OFFLINE";
+					releaseAbandonedStart();
+					setDashboardFailure(
+							lazy( "The latest copy could not be downloaded, so the world was not started: you would play on an old one. Download it from the «…» menu." ) );
+					return;
+				}
+				syncState = "UP TO DATE";
+				forgetRepositoryCaches();
+				appendDashboardActivity( tr( "Latest copy downloaded" ) );
+			}
+
+			setDashboardPhase( Phase.STARTING, lazy( "Minecraft is loading the world. It takes a minute or two." ) );
+			playerPresence.reset( ForgeUtils.getMaxPlayers( serverOpenedDirectory.toPath() ) );
+			serverProcess = ForgeUtils.executeMinecraftServer( serverOpenedDirectory.toPath() );
+			if( serverProcess == null )
+				throw new IOException( "Minecraft startup command failed" );
+			worldSessionDirty = true;
+
+			SwingUtilities.invokeLater( () ->
+			{
+				serverIsOn = true;
+				stopInProgress.set( false );
+				consoleArea = dashboard.consoleArea();
+				if( !consoleArea.getText().isBlank() )
+					consoleArea.append( "\n" );
+				consoleArea.append( "[endershare] " + tr( "Starting {0}", getServerName() ) + "\n" );
+				serverWriter = ForgeUtils.configureServerWriter( serverProcess, serverWriter );
+				consoleThread = ForgeUtils.getServerOutputs( serverProcess, consoleArea, this::handleServerOutputLine );
+				dashboard.markServerStarted();
+				refreshDashboardState();
+				watchForUnexpectedExit( serverProcess );
+			} );
+		}
+		// Throwable, no Exception: un OutOfMemoryError empujando el mundo mataba este
+		// hilo sin tocar la UI, y el panel se quedaba diciendo SYNCING/PUSHING para
+		// siempre sobre un arranque que ya no existia
+		catch( Throwable startFailure )
+		{
+			app.Log.event( "SERVER_LIFECYCLE", "El arranque del servidor de Minecraft fallo", startFailure );
+			releaseAbandonedStart();
+			setDashboardFailure( lazy( "The world could not be started. Check that Java is installed." ) );
+		}
+	}
+
+	/**
+	 * El arranque se ha quedado a medias con el mundo ya reservado en GitHub: se
+	 * suelta. Si no, los demas lo ven abierto por nosotros sin que haya nadie.
+	 */
+	private void releaseAbandonedStart()
+	{
+		String reserved = activeHostLockRepo;
+		activeHostLockRepo = null;
+		if( reserved != null )
+			HostLock.release( reserved );
 	}
 
 	private void refreshNetworkAsync()
 	{
-		if( serverOpenedDirectory == null )
-		{
-			showDashboardPage( MinecraftDashboard.Page.SERVERS );
-			return;
-		}
-		if( !serverIsOn )
-			setDashboardPhase( Phase.DISCOVERING, "Scanning the P2P network for an active host" );
+		boolean canCheck = serverOpenedDirectory != null && !serverIsOn && !startInProgress.get() && !stopInProgress.get();
+		if( canCheck )
+			setDashboardPhase( Phase.DISCOVERING, lazy( "Checking who has it open." ) );
 		// SCAN manual = quiero datos frescos YA: se invalida tambien la foto del
 		// escaner de mundos suscritos y la cache del candado del mundo actual
 		lastHostLockCheckMillis = 0;
 		if( worldStatusScanner != null )
 			worldStatusScanner.refreshNow();
-		new Thread( this::checkServerStatus, "p2pmss-network-scan" ).start();
+		if( worldDiscovery != null )
+			worldDiscovery.refreshNow();
+		if( canCheck )
+			new Thread( this::checkServerStatus, "endershare-network-scan" ).start();
+	}
+
+	/**
+	 * Clona un mundo de GitHub que aun no esta en esta maquina. Se pide la
+	 * carpeta madre y el mundo se clona dentro, en una carpeta con su nombre;
+	 * al terminar entra en la lista de servers recientes como uno mas.
+	 */
+	private void downloadRemoteWorld( MinecraftDashboard.ServerEntry entry )
+	{
+		if( !TokenStore.sessionIsOpened() )
+		{
+			signIntoGitHub();
+			return;
+		}
+		String repoFullName = entry.path();
+		File parent = chooseFolder( tr( "Choose where to keep {0}", entry.name() ) );
+		if( parent == null )
+			return;
+		File target = new File( parent, entry.name() );
+		String[] inside = target.isDirectory() ? target.list() : null;
+		if( inside != null && inside.length > 0 )
+		{
+			showError( tr( "That folder is taken" ), tr( "There is already something in {0}. Choose another one.", target ) );
+			return;
+		}
+		appendDashboardActivity( tr( "Downloading {0}", entry.name() ) );
+		frame.setCursor( Cursor.getPredefinedCursor( Cursor.WAIT_CURSOR ) );
+		new Thread( () ->
+		{
+			boolean cloned = GitUtils.cloneRepoInPath( target.toPath(), repoFullName );
+			SwingUtilities.invokeLater( () ->
+			{
+				frame.setCursor( Cursor.getDefaultCursor() );
+				if( cloned )
+				{
+					rememberRecentServer( target );
+					recentServersCache = null;
+					appendDashboardActivity( tr( "{0} downloaded and ready to open", entry.name() ) );
+					refreshDashboardState();
+				}
+				// Si no, cloneRepoInPath ya ha contado el motivo en su aviso
+			} );
+		}, "endershare-download-world" ).start();
 	}
 
 	/**
@@ -1964,98 +1917,120 @@ public final class MainFrame
 		{
 			if( serverOpenedDirectory == null )
 			{
-				showError( "No server selected", "Open a Forge server before pulling its world." );
 				showDashboardPage( MinecraftDashboard.Page.SERVERS );
 				break;
 			}
 			boolean worldInUse = serverIsOn || dashboardPhase == Phase.REMOTE_HOST || dashboardPhase.isBusy();
 			if( worldInUse )
 			{
-				showError( "Pull unavailable", "The world can only be pulled while this server is offline and no peer is hosting it." );
+				showError( tr( "The world is in use" ), tr( "It can only be downloaded when nobody has it open." ) );
 				break;
 			}
 			if( !TokenStore.sessionIsOpened() )
 			{
-				showError( "GitHub account required", "Sign into GitHub before pulling this world." );
+				signIntoGitHub();
 				break;
 			}
 			Path selectedServer = serverOpenedDirectory.toPath();
 			boolean repositoryLinked = GitUtils.repoExistInPath( selectedServer ) && GitUtils.hasRemoteOrigin( selectedServer );
 			if( !repositoryLinked )
 			{
-				showError( "Repository not linked", "Create or clone the private GitHub repository first." );
+				showError( tr( "This world has no copy yet" ), tr( "Create it on the Backup page." ) );
 				break;
 			}
 
 			selectGitHubProvider();
-			setDashboardPhase( Phase.SYNCING, "Pulling the latest confirmed world from GitHub" );
+			setDashboardPhase( Phase.SYNCING, lazy( "Downloading the latest copy." ) );
 			syncState = "PULLING";
-			appendDashboardActivity( "Manual world pull requested" );
 			new Thread( () ->
 			{
 				if( GitUtils.pull( selectedServer ) )
 				{
 					syncState = "UP TO DATE";
-					lastSync = "JUST NOW";
-					appendDashboardActivity( "Latest GitHub world pulled successfully" );
-					setDashboardPhase( Phase.OFFLINE, "World is current and safe to start" );
+					forgetRepositoryCaches();
+					appendDashboardActivity( tr( "Latest copy downloaded" ) );
+					setDashboardPhase( Phase.OFFLINE, lazy( "You have the latest copy. You can start it." ) );
 				}
-				else if( GitUtils.hasLocalChanges( selectedServer ) )
+				else if( GitUtils.hasLocalChanges( selectedServer )
+						|| GitUtils.syncState( selectedServer ) == GitUtils.SyncState.DIVERGED )
 				{
-					// Cambios locales que nunca se respaldaron (tipico: la sesion anterior
-					// se cerro a las bravas). El usuario decide: apartarlos a un snapshot
-					// local y traer el mundo confirmado, o dejarlo todo como esta
+					// La divergencia cuenta aunque el arbol este LIMPIO: tras un respaldo
+					// rechazado quedan commits por delante sin nada sucio, y mirando solo
+					// hasLocalChanges se caia al else de abajo con un "revisa tu conexion"
+					// que era falso y sin ningun boton capaz de arreglarlo.
+					// El usuario decide: apartar su copia a un snapshot local y traer el
+					// mundo confirmado, o dejarlo todo como esta
 					if( !confirmSnapshotAndTakeRemote() )
 					{
 						syncState = "LOCAL CHANGES";
-						setDashboardPhase( Phase.OFFLINE, "Pull cancelled; local changes were preserved" );
-						appendDashboardActivity( "Manual pull cancelled by the user; local changes kept" );
+						setDashboardPhase( Phase.OFFLINE, lazy( "Nothing was downloaded. Your changes are still here." ) );
 						return;
 					}
-					setDashboardPhase( Phase.SYNCING, "Saving a local snapshot and downloading the latest world" );
+					setDashboardPhase( Phase.SYNCING, lazy( "Keeping your changes aside and downloading the latest copy." ) );
 					String snapshotBranch = GitUtils.snapshotLocalChangesAndTakeRemote( selectedServer );
 					if( snapshotBranch != null )
 					{
 						syncState = "UP TO DATE";
-						lastSync = "JUST NOW";
+						forgetRepositoryCaches();
 						appendDashboardActivity( snapshotBranch.isEmpty()
-								? "Latest GitHub world pulled successfully"
-								: "Local changes kept in snapshot " + snapshotBranch + "; latest GitHub world pulled" );
-						setDashboardPhase( Phase.OFFLINE, "World is current and safe to start" );
+								? tr( "Latest copy downloaded" )
+								: tr( "Latest copy downloaded. Your changes are kept in {0}", snapshotBranch ) );
+						setDashboardPhase( Phase.OFFLINE, lazy( "You have the latest copy. You can start it." ) );
 					}
 					else
 					{
 						syncState = "FAILED";
-						setDashboardFailure( "GitHub synchronization failed. Local changes were preserved." );
+						setDashboardFailure( lazy( "The copy could not be downloaded. Your changes are still here." ) );
 					}
 				}
 				else
 				{
 					syncState = "FAILED";
-					setDashboardFailure( "GitHub synchronization failed. Check your connection and try again." );
+					setDashboardFailure( lazy( "The copy could not be downloaded. Check the connection and try again." ) );
 				}
-			}, "p2pmss-manual-sync" ).start();
+			}, "endershare-manual-sync" ).start();
 		} while( false );
+	}
+
+	/**
+	 * Deja la copia local alineada con GitHub ANTES de respaldar o arrancar nada.
+	 *
+	 * <p>Es la puerta que faltaba: sin ella, un peer desfasado commiteaba su disco
+	 * antes de saber que iba por detrás y creaba una divergencia que ya no se
+	 * podía deshacer. Con una historia divergente no se pregunta nada — se guarda
+	 * la copia local en una rama de snapshot y se trae el mundo confirmado, que es
+	 * la única respuesta correcta y la que nadie puede decidir mirando un
+	 * diálogo.</p>
+	 *
+	 * @return true si se puede seguir arrancando
+	 */
+	private boolean alignWithRemoteBeforeStart( Path server )
+	{
+		setDashboardPhase( Phase.SYNCING, lazy( "Comparing this world with the copy on GitHub." ) );
+		syncState = "CHECKING";
+		GitUtils.AlignmentResult alignment = GitUtils.alignWithRemote( server );
+
+		if( !alignment.ready() )
+		{
+			syncState = alignment.state() == GitUtils.SyncState.UNREACHABLE ? "OFFLINE" : "FAILED";
+			setDashboardFailure( lazy( "{0} The world was not started, so nobody plays on an old one.", alignment.message() ) );
+			return false;
+		}
+		if( alignment.state() != GitUtils.SyncState.UP_TO_DATE && alignment.state() != GitUtils.SyncState.AHEAD )
+		{
+			syncState = "UP TO DATE";
+			forgetRepositoryCaches();
+			appendDashboardActivity( alignment.message() );
+		}
+		return true;
 	}
 
 	/** Corre fuera del EDT: el dialogo se pide con invokeAndWait y se espera la respuesta. */
 	private boolean confirmSnapshotAndTakeRemote()
 	{
-		final int[] selection = {JOptionPane.NO_OPTION};
-		try
-		{
-			SwingUtilities.invokeAndWait( () -> selection[0] = JOptionPane.showConfirmDialog( frame,
-					"This world has local changes that were never backed up to GitHub\n"
-							+ "(usually from a session that closed without SAVE & CLOSE).\n\n"
-							+ "Keep those changes in a local snapshot and download the latest\n"
-							+ "confirmed world from GitHub? Nothing is deleted.",
-					"Local changes found", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE ) );
-		}
-		catch( Exception dialogFailure )
-		{
-			return false;
-		}
-		return selection[0] == JOptionPane.YES_OPTION;
+		return Dialogs.confirm( tr( "This world has changes that were never copied" ),
+				tr( "They usually come from a session that closed badly. They are kept aside on this computer and the latest copy is downloaded. Nothing is deleted." ),
+				tr( "Keep them and download" ) );
 	}
 
 	/**
@@ -2069,23 +2044,22 @@ public final class MainFrame
 		{
 			if( serverOpenedDirectory == null )
 			{
-				showError( "No server selected", "Open or create the Forge server that will receive the imported world first." );
 				showDashboardPage( MinecraftDashboard.Page.SERVERS );
 				break;
 			}
 			boolean worldInUse = serverIsOn || dashboardPhase == Phase.REMOTE_HOST || dashboardPhase.isBusy();
 			if( worldInUse )
 			{
-				showError( "Import unavailable", "Stop the local server and wait until no peer is hosting this world before importing." );
+				showError( tr( "The world is in use" ), tr( "It can only be replaced when nobody has it open." ) );
 				break;
 			}
 
 			JFileChooser chooser = new JFileChooser();
-			chooser.setDialogTitle( "Select a Minecraft world folder or ZIP" );
+			chooser.setDialogTitle( tr( "Choose the folder or ZIP of the world" ) );
 			chooser.setFileSelectionMode( JFileChooser.FILES_AND_DIRECTORIES );
 			chooser.setAcceptAllFileFilterUsed( false );
-			chooser.setFileFilter( new FileNameExtensionFilter( "Minecraft world folder or ZIP (*.zip)", "zip" ) );
-			if( chooser.showOpenDialog( frame ) != JFileChooser.APPROVE_OPTION )
+			chooser.setFileFilter( new FileNameExtensionFilter( tr( "World folder or ZIP" ), "zip" ) );
+			if( chooser.showDialog( frame, tr( "Choose" ) ) != JFileChooser.APPROVE_OPTION )
 				break;
 
 			File selectedServer = serverOpenedDirectory;
@@ -2096,16 +2070,13 @@ public final class MainFrame
 			}
 			catch( IOException invalidServer )
 			{
-				showError( "Invalid server configuration", invalidServer.getMessage() );
+				showError( tr( "This world is not set up properly" ), invalidServer.getMessage() );
 				break;
 			}
 			Path source = chooser.getSelectedFile().toPath();
 			// El mundo anterior no se borra, se aparta: hay que decirlo antes de aceptar
-			int confirmation = JOptionPane.showConfirmDialog( frame,
-					"Import this world into:\n" + target + "\n\n"
-							+ "If a world already exists, it will be moved intact to world-import-backups. Continue?",
-					"Import Minecraft world", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE );
-			if( confirmation != JOptionPane.YES_OPTION )
+			if( !Dialogs.confirm( tr( "Replace the world of {0}?", getServerName() ),
+					tr( "The one there now is not deleted: it is kept in the world-import-backups folder." ), tr( "Import" ) ) )
 				break;
 
 			importWorldInBackground( source, selectedServer );
@@ -2115,8 +2086,7 @@ public final class MainFrame
 	/** Importacion propiamente dicha, fuera del EDT: copia ficheros y puede tardar. */
 	private void importWorldInBackground( Path source, File selectedServer )
 	{
-		setDashboardPhase( Phase.IMPORTING, "Validating and importing the selected world" );
-		appendDashboardActivity( "Importing world from " + source.getFileName() );
+		setDashboardPhase( Phase.IMPORTING, lazy( "Checking and copying the world." ) );
 		new Thread( () ->
 		{
 			WorldImportService.ImportResult result = WorldImportService.importWorld( source, selectedServer.toPath() );
@@ -2125,18 +2095,14 @@ public final class MainFrame
 				worldSessionDirty = true;
 				if( GitUtils.repoExistInPath( selectedServer.toPath() ) )
 					syncState = "LOCAL CHANGES";
-				appendDashboardActivity( "World import completed; previous world preserved" );
-				setDashboardPhase( Phase.OFFLINE, "Imported world is ready for a safe test start" );
-				SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( frame, result.message(),
-						"World imported", JOptionPane.INFORMATION_MESSAGE ) );
+				appendDashboardActivity( tr( "World imported. The previous one is kept aside" ) );
+				setDashboardPhase( Phase.OFFLINE, lazy( "The new world is in place. You can start it." ) );
 			}
 			else
 			{
-				setDashboardFailure( "World import failed: " + result.message() );
-				SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( frame, result.message(),
-						"World import failed", JOptionPane.ERROR_MESSAGE ) );
+				setDashboardFailure( lazy( "The world could not be imported: {0}", result.message() ) );
 			}
-		}, "p2pmss-world-import" ).start();
+		}, "endershare-world-import" ).start();
 	}
 
 	private void openModsFolderFromDashboard()
@@ -2158,12 +2124,12 @@ public final class MainFrame
 			if( Desktop.isDesktopSupported() )
 				Desktop.getDesktop().open( serverOpenedDirectory );
 			else
-				showError( "Open folder", "Opening folders is not supported on this desktop." );
+				showError( tr( "The folder could not be opened" ), serverOpenedDirectory.toString() );
 		}
 		catch( IOException openFailure )
 		{
 			app.Log.event( "UI", "La carpeta del servidor no pudo abrirse en el escritorio", openFailure );
-			showError( "Open folder", "The selected server folder could not be opened." );
+			showError( tr( "The folder could not be opened" ), serverOpenedDirectory.toString() );
 		}
 	}
 
@@ -2178,13 +2144,13 @@ public final class MainFrame
 		{
 			if( serverOpenedDirectory == null )
 			{
-				dashboard.showSettingsResult( false, "Open a server before editing its settings." );
+				dashboard.showSettingsResult( false, tr( "Open a world first." ) );
 				break;
 			}
 			boolean worldInUse = serverIsOn || dashboardPhase == Phase.REMOTE_HOST || dashboardPhase.isBusy();
 			if( worldInUse )
 			{
-				dashboard.showSettingsResult( false, "Stop every host before changing server settings." );
+				dashboard.showSettingsResult( false, tr( "Stop the world to change this." ) );
 				break;
 			}
 			try
@@ -2197,9 +2163,9 @@ public final class MainFrame
 				networkName = settings.networkName();
 				actualServerPort = settings.port();
 				playerPresence.reset( settings.maxPlayers() );
+				GitUtils.setAutoSaveInterval( settings.autoSaveSeconds() );
 				applyPublicUrlToggle( settings.publicUrl() );
-				dashboard.showSettingsResult( true, "Saved locally · applies on the next start" );
-				appendDashboardActivity( "Local server settings updated" );
+				dashboard.showSettingsResult( true, tr( "Saved" ) );
 				refreshDashboardState();
 				refreshNetworkAsync();
 			}
@@ -2209,9 +2175,9 @@ public final class MainFrame
 				// que explique al usuario que puede hacer al respecto
 				boolean ramExceeded = "Ram exceeded".equalsIgnoreCase( saveFailure.getMessage() );
 				String message = ramExceeded
-						? "The requested RAM exceeds this machine's installed memory."
+						? tr( "This computer does not have that much memory." )
 						: saveFailure.getMessage();
-				dashboard.showSettingsResult( false, message == null ? "Settings could not be saved." : message );
+				dashboard.showSettingsResult( false, message == null ? tr( "It could not be saved." ) : message );
 			}
 		} while( false );
 	}
@@ -2242,14 +2208,15 @@ public final class MainFrame
 
 			Path selectedServer = serverOpenedDirectory.toPath().toAbsolutePath().normalize();
 			boolean alreadyLinked = GitUtils.repoExistInPath( selectedServer ) && GitUtils.hasRemoteOrigin( selectedServer );
-			if( alreadyLinked )
+			// Enlazado no hay alta que hacer, salvo que se pida reintentar una copia fallida
+			if( alreadyLinked && !userRequested )
 				break;
 
 			if( serverIsOn || dashboardPhase == Phase.REMOTE_HOST )
 			{
 				// Solo se avisa si lo pidio el usuario: el intento automatico es silencioso
 				if( userRequested )
-					showError( "Backup unavailable", "Stop every host before creating the initial private backup." );
+					showError( tr( "The world is in use" ), tr( "The first copy is made when nobody has it open." ) );
 				break;
 			}
 			if( dashboardPhase.isBusy() && !privateBackupSetupInProgress.get() )
@@ -2268,8 +2235,8 @@ public final class MainFrame
 			lastAutomaticBackupAttempt = selectedServer;
 			selectGitHubProvider();
 			syncState = "INITIALIZING";
-			setDashboardPhase( Phase.SYNCING, "Creating the automatic private GitHub backup" );
-			appendDashboardActivity( "Preparing automatic private GitHub backup" );
+			setDashboardPhase( Phase.SYNCING, alreadyLinked ? lazy( "Copying the world to GitHub." )
+					: lazy( "Making the first private copy on GitHub." ) );
 			String serverName = selectedServer.getFileName().toString();
 			startPrivateBackupThread( selectedServer, serverName );
 			result = true;
@@ -2282,30 +2249,36 @@ public final class MainFrame
 	{
 		new Thread( () ->
 		{
-			GitUtils.PrivateBackupSetupResult result = GitUtils.configurePrivateBackup( selectedServer, serverName );
+			// Si el mundo sigue a nuestro nombre, la copia que falto es la del ultimo
+			// host y manda; si no, primero hay que saber si alguien ha jugado despues
+			String repo = GitUtils.hasRemoteOrigin( selectedServer ) ? GitUtils.remoteRepoFullName( selectedServer ) : null;
+			boolean ours = repo != null && HostLock.readStatus( repo ).mine();
+			GitUtils.SyncState against = repo == null || ours ? GitUtils.SyncState.UP_TO_DATE : GitUtils.syncState( selectedServer );
+			if( against == GitUtils.SyncState.BEHIND || against == GitUtils.SyncState.DIVERGED )
+			{
+				privateBackupSetupInProgress.set( false );
+				syncState = "LOCAL CHANGES";
+				setDashboardFailure( lazy( "Someone has played since your last copy, so nothing was changed. If you download theirs, yours is kept aside." ) );
+				return;
+			}
+			GitUtils.PrivateBackupSetupResult result = GitUtils.configurePrivateBackup( selectedServer, serverName, ours );
 			privateBackupSetupInProgress.set( false );
+			if( result.success() && ours )
+				HostLock.release( repo );
 			if( result.success() )
 			{
 				syncState = "UP TO DATE";
-				lastSync = result.alreadyLinked() ? "LINK VERIFIED" : "INITIAL PUSH";
+				forgetRepositoryCaches();
 				appendDashboardActivity( result.message() );
-				setDashboardPhase( Phase.OFFLINE, "World is protected by a private GitHub repository" );
-				SwingUtilities.invokeLater( () ->
-				{
-					if( addHostingUserBtn != null )
-						addHostingUserBtn.setVisible( true );
-				} );
+				setDashboardPhase( Phase.OFFLINE, lazy( "The world is copied to GitHub." ) );
 				refreshNetworkAsync();
 			}
 			else
 			{
 				syncState = "FAILED";
-				setDashboardFailure( "Automatic private backup failed: " + result.message() );
-				SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( frame,
-						result.message() + "\n\nThe local world is safe. Use RETRY PRIVATE BACKUP after correcting the problem.",
-						"Private GitHub backup needs attention", JOptionPane.ERROR_MESSAGE ) );
+				setDashboardFailure( lazy( "The copy on GitHub failed: {0} The world is safe on this computer.", result.message() ) );
 			}
-		}, "p2pmss-private-backup-setup" ).start();
+		}, "endershare-private-backup-setup" ).start();
 	}
 
 	private void selectGitHubProvider()
@@ -2316,23 +2289,23 @@ public final class MainFrame
 		ZipUtils.createOrModiFyPropertiesFile( "cloudProviderInUse", cloudProviderInUse, CLOUD_PROVIDER_IN_USE_PATH );
 	}
 
-	private void setDashboardFailure( String message )
+	private void setDashboardFailure( Object message )
 	{
 		dashboardError = message;
 		dashboardPhase = Phase.ERROR;
 		dashboardPhaseDetail = message;
 		refreshDashboardState();
-		appendDashboardActivity( "ERROR · " + message );
+		appendDashboardActivity( message.toString() );
 	}
 
-	private void showError( String title, String message )
+	private static void showError( String title, String message )
 	{
-		SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( frame, message, title, JOptionPane.ERROR_MESSAGE ) );
+		Dialogs.error( title, message );
 	}
 
 	private String activityLine( String message )
 	{
-		return java.time.LocalTime.now().withNano( 0 ) + "  " + message;
+		return java.time.LocalTime.now().format( java.time.format.DateTimeFormatter.ofPattern( "HH:mm" ) ) + "  " + message;
 	}
 
 	/** Mantiene las escrituras del registro de actividad en el EDT: las llaman hilos de fondo. */
@@ -2350,7 +2323,7 @@ public final class MainFrame
 	private final java.util.concurrent.ExecutorService remoteRosterRefreshExecutor = java.util.concurrent.Executors
 			.newSingleThreadExecutor( runnable ->
 			{
-				Thread worker = new Thread( runnable, "p2pmss-remote-roster-refresh" );
+				Thread worker = new Thread( runnable, "endershare-remote-roster-refresh" );
 				worker.setDaemon( true );
 				return worker;
 			} );
@@ -2419,9 +2392,19 @@ public final class MainFrame
 	{
 		if( privateBackupSetupInProgress.get() )
 		{
-			JOptionPane.showMessageDialog( frame,
-					"The initial private backup is still running. Wait for GitHub confirmation before closing.",
-					"Backup in progress", JOptionPane.INFORMATION_MESSAGE );
+			Dialogs.info( tr( "The first copy is still uploading" ), tr( "Wait for it to finish before closing." ) );
+			return;
+		}
+		if( startInProgress.get() )
+		{
+			Dialogs.info( tr( "The world is starting" ), tr( "Wait for it to finish before closing." ) );
+			return;
+		}
+		// Una parada en marcha ya esta copiando: otra copia a la vez chocaria con ella.
+		// Se cierra sola en cuanto acabe
+		if( stopInProgress.get() )
+		{
+			closeAfterStop = true;
 			return;
 		}
 		if( !closeInProgress.compareAndSet( false, true ) )
@@ -2430,14 +2413,12 @@ public final class MainFrame
 		Process processToStop = serverIsOn ? serverProcess : null;
 		if( processToStop != null )
 		{
-			setDashboardPhase( Phase.STOPPING, "Waiting for Forge to save before closing the application" );
-			appendDashboardActivity( "Application close requested; saving the active world" );
-			// Mismo desmontaje que el boton STOP: sin esto la X dejaba el heartbeat
-			// y el tunel vivos y el lock colgado hasta caducar
-			stopHostLockHeartbeat();
+			stopInProgress.set( true );
+			setDashboardPhase( Phase.STOPPING, lazy( "Saving the world before closing." ) );
+			// Mismo desmontaje que el boton STOP: sin esto la X dejaba el tunel
+			// vivo y el mundo marcado como hosteado
+			stopHostServices();
 			stopPlayitTunnel();
-			GitUtils.serverAutoSaveIsActive = false;
-			ForgeUtils.sendCommand( "/stop", serverProcess, serverWriter );
 		}
 
 		new Thread( () ->
@@ -2446,6 +2427,8 @@ public final class MainFrame
 			{
 				if( processToStop != null )
 				{
+					GitUtils.stopAutoSaveAndWait();
+					ForgeUtils.sendCommand( "/stop", processToStop, serverWriter );
 					processToStop.waitFor();
 					serverIsOn = false;
 				}
@@ -2453,7 +2436,7 @@ public final class MainFrame
 			catch( InterruptedException interrupted )
 			{
 				Thread.currentThread().interrupt();
-				cancelCloseAfterBackupFailure( "The Forge stop operation was interrupted." );
+				cancelCloseAfterBackupFailure( tr( "The stop was interrupted." ) );
 				return;
 			}
 
@@ -2466,15 +2449,17 @@ public final class MainFrame
 			GitUtils.PrivateBackupSetupResult backup = null;
 			if( somethingToSave && serverOpenedDirectory != null && isGitHubSelected() )
 			{
-				setDashboardPhase( Phase.SAVING, "Creating verified GitHub backup batches before exit" );
+				setDashboardPhase( Phase.SAVING, lazy( "Copying the world to GitHub before closing." ) );
 				if( TokenStore.sessionIsOpened() )
 				{
-					backup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName() );
+					// El server de esta sesion acaba de parar: seguimos siendo el host
+					// y nuestro estado final manda sobre el remoto
+					backup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName(), true );
 				}
 				else
 				{
 					backup = new GitUtils.PrivateBackupSetupResult( false, false, false,
-							"The GitHub session is not available. Sign in again to protect this world." );
+							tr( "The GitHub session has expired. Sign in again." ) );
 				}
 			}
 
@@ -2491,16 +2476,16 @@ public final class MainFrame
 			else if( backup != null )
 			{
 				syncState = "UP TO DATE";
-				lastSync = "PUSH CONFIRMED";
+				forgetRepositoryCaches();
 				appendDashboardActivity( backup.message() );
 			}
 
 			String lockRepo = activeHostLockRepo;
-			if( processToStop != null && lockRepo != null )
+			// Sin copia confirmada el mundo no se libera: otro lo abriria sobre el viejo
+			if( processToStop != null && lockRepo != null && (backup == null || backup.success()) )
 			{
 				if( HostLock.release( lockRepo ) )
-					appendDashboardActivity( "GitHub host lock released before exit" );
-				jgit.WorldEvents.publish( lockRepo, "host_stopped" );
+					appendDashboardActivity( tr( "The world is free for the others" ) );
 				activeHostLockRepo = null;
 			}
 
@@ -2515,7 +2500,7 @@ public final class MainFrame
 				frame.dispose();
 				System.exit( 0 );
 			} );
-		}, "p2pmss-save-and-close" ).start();
+		}, "endershare-save-and-close" ).start();
 	}
 
 	private volatile java.nio.file.Path pendingInstallerToLaunch = null;
@@ -2530,6 +2515,9 @@ public final class MainFrame
 	/** El cierre solo hace backup si hay algo que salvar; ante la duda, se salva. */
 	private boolean worldHasUnsavedChanges()
 	{
+		// Una copia rechazada deja todo guardado en este ordenador y nada en GitHub: git lo ve limpio
+		if( "FAILED".equals( syncState ) )
+			return true;
 		boolean changed = true;
 		try (org.eclipse.jgit.api.Git git = org.eclipse.jgit.api.Git.open( serverOpenedDirectory ))
 		{
@@ -2545,31 +2533,16 @@ public final class MainFrame
 
 	private boolean confirmExitWithoutBackup( String failureMessage )
 	{
-		final int[] selection = {0};
-		try
-		{
-			SwingUtilities.invokeAndWait( () -> selection[0] = JOptionPane.showOptionDialog( frame,
-					"The local world was saved, but the private GitHub backup was not confirmed.\n\n"
-							+ failureMessage + "\n\nKeep the app open to retry?",
-					"Backup needs attention",
-					JOptionPane.DEFAULT_OPTION,
-					JOptionPane.ERROR_MESSAGE,
-					null,
-					new Object[]{"KEEP APP OPEN", "EXIT ANYWAY"},
-					"KEEP APP OPEN" ) );
-		}
-		catch( Exception dialogFailure )
-		{
-			return false;
-		}
-		return selection[0] == 1;
+		return Dialogs.confirmDanger( tr( "The copy did not reach GitHub" ),
+				tr( "The world is saved on this computer, but the others will not have what you just played." ) + "\n\n" + failureMessage,
+				tr( "Close anyway" ) );
 	}
 
 	private void cancelCloseAfterBackupFailure( String message )
 	{
 		closeInProgress.set( false );
+		stopInProgress.set( false );
 		syncState = "FAILED";
-		lastSync = "PUSH FAILED";
 		serverProcess = null;
 		serverWriter = null;
 		serverIsOn = false;
@@ -2578,120 +2551,13 @@ public final class MainFrame
 		if( responder != null )
 			responder.closeListeningSocket();
 		playerPresence.reset( serverOpenedDirectory == null ? 20 : ForgeUtils.getMaxPlayers( serverOpenedDirectory.toPath() ) );
-		discoveredHost = "—";
-		setDashboardFailure( "The world is safe locally, but GitHub needs attention: " + message );
+		ownAddress = null;
+		setDashboardFailure( lazy( "The world is safe on this computer, but the copy on GitHub failed: {0}", message ) );
 		SwingUtilities.invokeLater( () ->
 		{
 			frame.setCursor( Cursor.getDefaultCursor() );
 			if( dashboard != null )
 				dashboard.markServerStopped();
-		} );
-	}
-
-	private void serverConfigsFrame( JPanel fatherFrame )
-	{
-		JDialog configDialog = new JDialog( frame, "Server Configurations" );
-		configDialog.getContentPane().setLayout( new BorderLayout() );
-		configDialog.setResizable( false );
-		int configDialogWidht = 340;
-		int configDialogHeight = 420;
-		configDialog.setSize( configDialogWidht, configDialogHeight );
-		configDialog.setLocationRelativeTo( fatherFrame );
-		configDialog.setDefaultCloseOperation( JFrame.DISPOSE_ON_CLOSE );
-
-		// Los dos arrays van emparejados por indice: texto visible e intervalo en
-		// segundos. El de enteros ademas esta ordenado, que es lo que permite el
-		// binarySearch de abajo para recuperar la seleccion guardada
-		String[] autoSaveIntervalsTexts = {"Off", "5 mins", "10 mins", "30 mins", "1 h", "2 h"};
-		int[] autoSaveIntervalsInts = {0, 5 * 60, 10 * 60, 30 * 60, 1 * 60 * 60, 2 * 60 * 60};
-
-		JPanel contentPane = new JPanel( new GridLayout( 10, 1 ) );
-		JPanel buttonsPane = new JPanel( new FlowLayout( FlowLayout.RIGHT ) );
-		JScrollPane scroll = new JScrollPane( contentPane );
-		scroll.setPreferredSize( new Dimension( 340, 340 ) );
-		scroll.setVerticalScrollBarPolicy( JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED );
-		scroll.setHorizontalScrollBarPolicy( JScrollPane.HORIZONTAL_SCROLLBAR_NEVER );
-		JLabel networkIDLabel = new JLabel( "Nombre de la red" );
-		JTextField networkIDInput = new JTextField();
-		JLabel serverPortLabel = new JLabel( "Server port" );
-		JTextField serverPortInput = new JTextField();
-		JLabel serverRamAllocLabel = new JLabel( "RAM (GB or MB)" );
-		JTextField serverRamAllocInput = new JTextField();
-
-		JLabel autoSaveIntervalLabel = new JLabel( "Intervalo del autoguardado" );
-		JComboBox<String> autoSaveIntervalSelect = new JComboBox<String>( autoSaveIntervalsTexts );
-
-		int savedIntervalIndex = Arrays.binarySearch( autoSaveIntervalsInts, GitUtils.getSavedAutoSaveInteval() );
-		autoSaveIntervalSelect.setSelectedIndex( savedIntervalIndex >= 0 ? savedIntervalIndex : 2 /* 10 mins */ );
-		JButton saveBtn = new JButton( "Save" );
-
-		contentPane.setBorder( BorderFactory.createEmptyBorder( 20, 20, 20, 20 ) );
-		scroll.setBorder( null );
-		networkIDInput.setText( ForgeUtils.getNetworkName() );
-		serverPortInput.setText( ForgeUtils.getServerPort( serverOpenedDirectory.toPath() ) + "" );
-		serverRamAllocInput.setText( ForgeUtils.getServerRAMAlloc( serverOpenedDirectory.toPath() ).replaceAll( "[-Xmx|G|M]", "" ) );
-
-		contentPane.add( networkIDLabel );
-		contentPane.add( networkIDInput );
-		contentPane.add( serverPortLabel );
-		contentPane.add( serverPortInput );
-		contentPane.add( serverRamAllocLabel );
-		contentPane.add( serverRamAllocInput );
-		contentPane.add( autoSaveIntervalLabel );
-		contentPane.add( autoSaveIntervalSelect );
-		buttonsPane.add( saveBtn );
-		configDialog.getContentPane().add( scroll, BorderLayout.NORTH );
-		configDialog.getContentPane().add( buttonsPane, BorderLayout.SOUTH );
-
-		configDialog.setVisible( true );
-
-		saveBtn.addActionListener( save ->
-		{
-			if( !(ForgeUtils.getNetworkName().equals( networkIDInput.getText() )) )
-			{
-				ForgeUtils.setNetworkName( networkIDInput.getText() );
-				networkName = networkIDInput.getText();
-			}
-			if( !((ForgeUtils.getServerPort( serverOpenedDirectory.toPath() ) + "").equals( serverPortInput.getText() )) )
-			{
-				ForgeUtils.setServerPort( serverOpenedDirectory.toPath(), Integer.parseInt( serverPortInput.getText() ) );
-				actualServerPort = Integer.parseInt( serverPortInput.getText() );
-			}
-			if( !((ForgeUtils.getServerRAMAlloc( serverOpenedDirectory.toPath() ) + "").replaceAll( "[-Xmx|G|M]", "" )
-					.equals( serverRamAllocInput.getText().replaceAll( "[-Xmx|G|M]", "" ) )) )
-			{
-				Pattern pattern = Pattern.compile( "^[0-9]*$" );
-				Matcher matcher = pattern.matcher( serverRamAllocInput.getText().replaceAll( "[-Xmx|G|M]", "" ) );
-				if( matcher.find() )
-				{
-					try
-					{
-						ForgeUtils.setServerRAMAlloc( serverOpenedDirectory.toPath(),
-								Integer.parseInt( serverRamAllocInput.getText().replaceAll( "[-Xmx|G|M]", "" ) ) );
-					}
-					catch( Exception ramFailure )
-					{
-						// "Ram exceeded" es esperable y se avisa en la propia etiqueta; lo demas
-						// es un fallo real de escritura y se registra con traza
-						if( "Ram exceeded".equalsIgnoreCase( ramFailure.getMessage() ) )
-							serverRamAllocLabel
-									.setText( "<html>RAM (GB or MB) <span style='color:#fa4545'>Memoria libre insuficiente</span></html>" );
-						else
-							app.Log.event( "UI", "La RAM asignada no pudo guardarse", ramFailure );
-						return;
-					}
-				}
-			}
-			int selectedAutosaveInteval = autoSaveIntervalsInts[autoSaveIntervalSelect.getSelectedIndex()];
-			if( GitUtils.getSavedAutoSaveInteval() != selectedAutosaveInteval )
-			{
-				GitUtils.setAutoSaveInterval( selectedAutosaveInteval );
-			}
-			configDialog.dispose();
-			actualServerPort = ForgeUtils.getServerPort( serverOpenedDirectory.toPath() );
-			networkName = ForgeUtils.getNetworkName();
-			refreshDashboardState();
-			refreshNetworkAsync();
 		} );
 	}
 
@@ -2707,44 +2573,8 @@ public final class MainFrame
 		}
 		catch( IOException cannotWrite )
 		{
-			JOptionPane.showMessageDialog( null,
-					"Endershare cannot write its data folder:\n"
-							+ app.AppPaths.data() + "\n\n"
-							+ "Check the permissions of your user home directory.",
-					"Folder not writable", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Endershare cannot save its data" ), tr( "Check the permissions of {0}", app.AppPaths.data() ) );
 		}
-	}
-
-	private void recentServerListGenerator()
-	{
-		recentServersMenu.removeAll();
-		File file = app.AppPaths.dataFile( "recentServers.properties" ).toFile();
-		Properties props = new Properties();
-		try (FileInputStream in = new FileInputStream( file ))
-		{
-			props.load( in );
-			if( props.containsKey( "recentServers" ) )
-			{
-				for( String serverDirectory : props.getProperty( "recentServers" ).split( "\\|" ) )
-				{
-					JMenuItem item = new JMenuItem( serverDirectory );
-					item.addActionListener( itm -> openKnownServer( serverDirectory ) );
-					recentServersMenu.add( item );
-				}
-			}
-			else
-			{
-				recentServersMenu.add( new JMenuItem( "No recent files opened..." ) );
-				return;
-			}
-		}
-		catch( IOException readFailure )
-		{
-			app.Log.event( "UI", "El fichero de servidores recientes no pudo leerse", readFailure );
-			JOptionPane.showMessageDialog( null, "File not found or inaccessible", "Error", JOptionPane.ERROR_MESSAGE );
-		}
-		recentServersMenu.revalidate();
-		recentServersMenu.repaint();
 	}
 
 	/**
@@ -2772,50 +2602,20 @@ public final class MainFrame
 		return "GitHub".equals( cloudProviderInUse );
 	}
 
-	private void radioBtnListener( JMenu cloudMenu, JMenu saveBackupsToCloudMenu, JRadioButtonMenuItem radioButton )
-	{
-		SwingUtilities.invokeLater( () ->
-		{
-			cloudProviderInUse = radioButton.getText().replaceAll( " ", "" );
-			app.Log.event( "UI", "Proveedor de nube seleccionado: " + cloudProviderInUse );
-			if( !cloudProviderInUse.equals( "GitHub" ) )
-			{
-				if( cloudProvider == null || !cloudProvider.isSessionOpened() )
-					cloudInUseReminderMenuText
-							.setText( cloudInUseReminderText[0].formatted( cloudInUseReminderText[3].formatted( cloudProviderInUse ) ) );
-				else
-					cloudInUseReminderMenuText
-							.setText( cloudInUseReminderText[0].formatted( cloudInUseReminderText[1] + cloudProviderInUse ) );
-			}
-			else
-			{
-				if( !TokenStore.sessionIsOpened() )
-					cloudInUseReminderMenuText
-							.setText( cloudInUseReminderText[0].formatted( cloudInUseReminderText[3].formatted( cloudProviderInUse ) ) );
-				else
-					cloudInUseReminderMenuText
-							.setText( cloudInUseReminderText[0].formatted( cloudInUseReminderText[1] + cloudProviderInUse ) );
-			}
-			ZipUtils.createOrModiFyPropertiesFile( "cloudProviderInUse", cloudProviderInUse, CLOUD_PROVIDER_IN_USE_PATH );
-			cloudMenu.doClick();
-			saveBackupsToCloudMenu.doClick();
-			openServerOptions( contentPane );
-		} );
-	}
-
 	public void turnOffServer()
 	{
-		if( !serverIsOn || serverProcess == null )
+		if( !serverIsOn || serverProcess == null || !stopInProgress.compareAndSet( false, true ) )
 			return;
 		frame.setCursor( Cursor.getPredefinedCursor( Cursor.WAIT_CURSOR ) );
-		setDashboardPhase( Phase.STOPPING, "Waiting for Forge to save and close the world" );
-		appendDashboardActivity( "Stop requested; waiting for the Forge process" );
-		stopHostLockHeartbeat();
+		setDashboardPhase( Phase.STOPPING, lazy( "Minecraft is saving the world." ) );
+		stopHostServices();
 		stopPlayitTunnel();
-		GitUtils.stopAutoSaveAndWait();
-		ForgeUtils.sendCommand( "/stop", serverProcess, serverWriter );
 		new Thread( () ->
 		{
+			// Esperar al guardado en curso puede tardar lo que tarde una subida: fuera
+			// del hilo de la interfaz, que si no se queda congelada
+			GitUtils.stopAutoSaveAndWait();
+			ForgeUtils.sendCommand( "/stop", serverProcess, serverWriter );
 			try
 			{
 				serverProcess.waitFor();
@@ -2825,93 +2625,145 @@ public final class MainFrame
 				// Se restaura la marca de interrupcion: este hilo no es el dueño de la
 				// politica de cancelacion y quien lo lance debe poder verla
 				Thread.currentThread().interrupt();
-				app.Log.event( "SERVER_LIFECYCLE", "La espera al cierre de Forge fue interrumpida", interrupted );
-				setDashboardFailure( "The server stop operation was interrupted." );
+				app.Log.event( "SERVER_LIFECYCLE", "La espera al cierre del server fue interrumpida", interrupted );
+				stopInProgress.set( false );
+				setDashboardFailure( lazy( "The stop was interrupted." ) );
 				return;
 			}
-			setDashboardPhase( Phase.SAVING, "Pushing the stopped world to the selected backup provider" );
-			boolean gitBackupSucceeded = true;
-			String gitBackupMessage = "World saved locally.";
-			if( isGitHubSelected() )
-			{
-				GitUtils.PrivateBackupSetupResult backup = TokenStore.sessionIsOpened()
-						? GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName() )
-						: new GitUtils.PrivateBackupSetupResult( false, false, false,
-								"The GitHub session is invalid. Sign in again and retry the backup." );
-				gitBackupSucceeded = backup.success();
-				gitBackupMessage = backup.message();
-				syncState = gitBackupSucceeded ? "UP TO DATE" : "FAILED";
-				lastSync = gitBackupSucceeded ? "JUST NOW" : "PUSH FAILED";
-			}
-			if( !gitBackupSucceeded )
-			{
-				String failure = gitBackupMessage;
-				SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( null,
-						"The server stopped safely, but GitHub did not confirm every backup batch.\n\n" + failure
-								+ "\n\nThe local changes are preserved; use RETRY PRIVATE BACKUP.",
-						"Git backup error", JOptionPane.ERROR_MESSAGE ) );
-			}
-			if( isGitHubSelected() && TokenStore.sessionIsOpened() && serverOpenedDirectory != null )
-			{
-				String lockRepo = GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() );
-				if( lockRepo != null )
-				{
-					// El commit final de guardado invalida el healthcheck: se libera al instante,
-					// sin esperar la caducidad del lease
-					if( HostLock.release( lockRepo ) )
-						appendDashboardActivity( "GitHub host lock released; the world is free to host" );
-					else
-						appendDashboardActivity( "The host lock could not be released; it will expire on its own within "
-								+ (HostLock.DEFAULT_LEASE_SECONDS / 60) + " minutes" );
-					jgit.WorldEvents.publish( lockRepo, "host_stopped" );
-				}
-			}
-			activeHostLockRepo = null;
-			if( cloudProvider != null && cloudProvider.getProviderName().equals( cloudProviderInUse ) && cloudProvider.isSessionOpened() )
-			{
-				if( cloudProvider.hasRemoteServerFolder() )
-				{
-					ZipUtils.createZip( serverOpenedDirectory.toPath(), ZipUtils.BACKUPS_ZIPS_FOLDER );
-					cloudProvider.uploadServerBackup( ZipUtils.BACKUPS_ZIPS_FOLDER );
-				}
-			}
+			finishStop( null );
+		}, "endershare-dashboard-stop" ).start();
+	}
 
-			if( consoleThread != null )
-				consoleThread.interrupt();
-			serverProcess = null;
-			boolean backupSucceeded = gitBackupSucceeded;
-			String backupMessage = gitBackupMessage;
-
-			SwingUtilities.invokeLater( () ->
-			{
-				serverWriter = null;
-				serverIsOn = false;
-				playerPresence.reset( serverOpenedDirectory == null ? 20 : ForgeUtils.getMaxPlayers( serverOpenedDirectory.toPath() ) );
-				if( responder != null )
-					responder.closeListeningSocket();
-				dashboard.markServerStopped();
-				discoveredHost = "—";
-				if( backupSucceeded )
-				{
-					appendDashboardActivity( backupMessage );
-					setDashboardPhase( Phase.OFFLINE, "World saved; no active host discovered" );
-				}
-				else
-				{
-					setDashboardFailure( "The server stopped safely, but the GitHub backup needs attention." );
-				}
-				if( backupSucceeded )
-					refreshNetworkAsync();
-			} );
-			SwingUtilities.invokeLater( () -> frame.setCursor( Cursor.getDefaultCursor() ) );
-
-		}, "p2pmss-dashboard-stop" ).start();
+	/** Para el mundo y, con la copia hecha, lo vuelve a arrancar. */
+	public void restartServer()
+	{
+		restartAfterStop = true;
+		turnOffServer();
 	}
 
 	/**
-	 * Arbitra el lock de hosting en GitHub antes de arrancar. Un mundo sin repo
-	 * remoto no tiene nada que arbitrar y pasa directo: el descubrimiento UDP ya
-	 * cubre ese caso dentro de la LAN virtual.
+	 * Vigila que el server no se cierre por su cuenta: porque falla, o porque un
+	 * operador escribe «/stop» dentro del juego. Nadie lo miraba, y el panel seguia
+	 * diciendo que el mundo estaba en marcha, sin copia y ocupado para los demas,
+	 * hasta reiniciar la aplicacion.
+	 */
+	private void watchForUnexpectedExit( Process process )
+	{
+		process.onExit().thenAccept( ended ->
+		{
+			if( ended != serverProcess || !stopInProgress.compareAndSet( false, true ) )
+				return;
+			app.Log.event( "SERVER_LIFECYCLE", "El server se cerro por su cuenta con codigo " + ended.exitValue() );
+			stopHostServices();
+			stopPlayitTunnel();
+			GitUtils.stopAutoSaveAndWait();
+			// Codigo 0 es un cierre limpio (alguien escribio /stop en el juego), salvo que
+			// no llegara a cargar: sin aceptar la licencia, por ejemplo, tambien sale con 0
+			boolean neverLoaded = dashboardPhase == Phase.STARTING;
+			finishStop( ended.exitValue() == 0 && !neverLoaded ? null
+					: lazy( "Minecraft closed by itself (code {0}). The last lines of the console say why.", ended.exitValue() ) );
+		} );
+	}
+
+	/**
+	 * Lo que va detras de un server ya muerto, lo haya parado quien lo haya parado:
+	 * copia confirmada, mundo libre para los demas e interfaz en reposo.
+	 *
+	 * @param crash motivo si se cerro mal, o null
+	 */
+	private void finishStop( app.Texts.Message crash )
+	{
+		setDashboardPhase( Phase.SAVING, lazy( "Copying the world to GitHub." ) );
+		boolean copied = true;
+		String message = tr( "World saved" );
+		if( isGitHubSelected() )
+		{
+			// El server que acaba de parar era el nuestro: copia con autoridad de host
+			GitUtils.PrivateBackupSetupResult backup;
+			try
+			{
+				backup = TokenStore.sessionIsOpened()
+						? GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName(), true )
+						: new GitUtils.PrivateBackupSetupResult( false, false, false, tr( "The GitHub session has expired. Sign in again." ) );
+			}
+			// Throwable: quedarse sin memoria subiendo el mundo no es Exception, y dejaba
+			// el panel en «Guardando» para siempre
+			catch( Throwable copyFailure )
+			{
+				app.Log.event( "SERVER_LIFECYCLE", "La copia de parada fallo", copyFailure );
+				backup = new GitUtils.PrivateBackupSetupResult( false, false, false, tr( "Something went wrong, try again." ) );
+			}
+			copied = backup.success();
+			message = backup.message();
+			syncState = copied ? "UP TO DATE" : "FAILED";
+			forgetRepositoryCaches();
+		}
+		// Sin copia confirmada sigue a nuestro nombre: otro lo abriria sobre el viejo
+		if( copied && isGitHubSelected() && TokenStore.sessionIsOpened() && serverOpenedDirectory != null )
+		{
+			String lockRepo = GitUtils.remoteRepoFullName( serverOpenedDirectory.toPath() );
+			if( lockRepo != null )
+			{
+				// Tras la copia confirmada el mundo queda libre al instante
+				appendDashboardActivity( HostLock.release( lockRepo )
+						? tr( "The world is free for the others" )
+						: tr( "GitHub could not be told that the world is free. The others will see it in a few minutes" ) );
+			}
+		}
+		activeHostLockRepo = null;
+		if( cloudProvider != null && cloudProvider.getProviderName().equals( cloudProviderInUse ) && cloudProvider.isSessionOpened()
+				&& cloudProvider.hasRemoteServerFolder() )
+		{
+			ZipUtils.createZip( serverOpenedDirectory.toPath(), ZipUtils.BACKUPS_ZIPS_FOLDER );
+			cloudProvider.uploadServerBackup( ZipUtils.BACKUPS_ZIPS_FOLDER );
+		}
+
+		if( consoleThread != null )
+			consoleThread.interrupt();
+		serverProcess = null;
+		boolean backupSucceeded = copied;
+		String backupMessage = message;
+		SwingUtilities.invokeLater( () ->
+		{
+			serverWriter = null;
+			serverIsOn = false;
+			ownAddress = null;
+			playerPresence.reset( serverOpenedDirectory == null ? 20 : ForgeUtils.getMaxPlayers( serverOpenedDirectory.toPath() ) );
+			if( responder != null )
+				responder.closeListeningSocket();
+			dashboard.markServerStopped();
+			frame.setCursor( Cursor.getDefaultCursor() );
+			stopInProgress.set( false );
+			if( !backupSucceeded )
+				setDashboardFailure( lazy( "The world is safe on this computer, but the copy on GitHub failed: {0}", backupMessage ) );
+			else if( crash != null )
+				setDashboardFailure( crash );
+			else
+			{
+				appendDashboardActivity( backupMessage );
+				setDashboardPhase( Phase.OFFLINE, lazy( "World saved." ) );
+			}
+			boolean close = closeAfterStop && backupSucceeded;
+			boolean restart = restartAfterStop && backupSucceeded && crash == null;
+			closeAfterStop = false;
+			restartAfterStop = false;
+			if( close )
+				saveAndClose();
+			else if( restart )
+				startServerFromDashboard();
+			else if( backupSucceeded && crash == null )
+				refreshNetworkAsync();
+		} );
+	}
+
+	/**
+	 * Reclama el hosting en GitHub antes de arrancar. Un mundo sin repo remoto
+	 * no tiene nada que reclamar y pasa directo: el descubrimiento UDP ya cubre
+	 * ese caso dentro de la LAN virtual.
+	 *
+	 * <p>La direccion publica y la version se publican en la misma escritura del
+	 * candado (se conocen antes de arrancar: el tunel de playit es fijo y la
+	 * version esta en disco), asi el arranque cuesta un solo commit.</p>
 	 */
 	private boolean acquireHostLockForStart( String repoFullName )
 	{
@@ -2921,8 +2773,15 @@ public final class MainFrame
 			if( repoFullName == null )
 				break;
 
-			setDashboardPhase( Phase.DISCOVERING, "Arbitrating the GitHub host lock" );
+			setDashboardPhase( Phase.DISCOVERING, lazy( "Checking that nobody else has it open." ) );
+			publishHostDetails();
 			HostLock.AcquireResult lock = HostLock.acquire( repoFullName );
+			if( !lock.acquired() && lock.blockedByPeer() && lock.canTakeOver() )
+			{
+				// El host apuntado no contesta: relevarlo es decision de la persona
+				if( askToTakeOver( lock.message() ) )
+					lock = HostLock.acquire( repoFullName, true );
+			}
 			if( lock.acquired() )
 			{
 				activeHostLockRepo = repoFullName;
@@ -2936,8 +2795,7 @@ public final class MainFrame
 			if( lock.blockedByPeer() )
 			{
 				setDashboardPhase( Phase.REMOTE_HOST, lock.message() );
-				SwingUtilities.invokeLater( () -> JOptionPane.showMessageDialog( frame, lock.message(),
-						"Another peer is hosting", JOptionPane.INFORMATION_MESSAGE ) );
+				Dialogs.info( tr( "Someone already has it open" ), lock.message() );
 			}
 			else
 			{
@@ -2947,75 +2805,36 @@ public final class MainFrame
 		return result;
 	}
 
-	// ---- FASE 10 — Servicios de hosting: lock, autoguardado y tunel ----------
+	/** Pregunta en el EDT y espera la respuesta: corre desde el hilo de arranque. */
+	private boolean askToTakeOver( String situation )
+	{
+		return Dialogs.confirmDanger( tr( "The host does not answer" ),
+				situation + "\n\n" + tr( "Open it yourself only if you are sure they are not playing: with two computers at once, one of the two games is lost." ),
+				tr( "Open it anyway" ) );
+	}
+
+	// ---- FASE 10 — Servicios de hosting: autoguardado y tunel ----------------
 
 	/**
-	 * Se dispara desde el gancho "Done" de la consola: heartbeat del host lock mas
-	 * el autoguardado del mundo en vivo. Hasta ese momento Forge todavia esta
-	 * cargando y no tiene sentido anunciar que este peer es el host.
+	 * Se dispara desde el gancho "Done" de la consola: autoguardado del mundo en
+	 * vivo y tunel publico. El candado ya se escribio al arrancar, con la
+	 * direccion dentro; a partir de aqui la prueba de vida es el propio server
+	 * contestando al ping, sin nada mas que publicar.
 	 */
 	public void startHostServices()
 	{
-		String repoFullName = activeHostLockRepo;
-		if( repoFullName != null )
-		{
-			stopHostLockHeartbeat();
-			hostLockHeartbeatTimer = new java.util.Timer( "p2pmss-host-lock-heartbeat", true );
-			hostLockHeartbeatTimer.scheduleAtFixedRate( new java.util.TimerTask()
-			{
-				private int consecutiveFailures = 0;
-				@Override
-				public void run()
-				{
-					if( !serverIsOn || serverProcess == null || !serverProcess.isAlive() )
-					{
-						// Forge murió solo: sin server no se sostiene el lease; caducará y otro podrá hostear
-						stopHostLockHeartbeat();
-						return;
-					}
-					// Cada latido lleva la foto fresca: tunel, aforo y version, para que
-					// los invitados lo vean sin mas canal que el propio candado
-					publishHostDetails();
-					if( HostLock.heartbeat( repoFullName ) )
-					{
-						consecutiveFailures = 0;
-						appendDashboardActivity( "Host lock heartbeat confirmed on GitHub" );
-					}
-					else
-					{
-						consecutiveFailures++;
-						appendDashboardActivity( "Host lock heartbeat failed; the lease may expire in "
-								+ (HostLock.DEFAULT_LEASE_SECONDS / 60) + " minutes" );
-						// 3 fallos seguidos = 15 min sin renovar: el lease ya caducó y otro peer
-						// podría arrancar el mismo mundo — esto tiene que verse, no solo loguearse
-						if( consecutiveFailures >= 3 )
-						{
-							setDashboardFailure( "GitHub unreachable: the host lock lease expired. "
-									+ "Check your connection — another peer could start this world in parallel." );
-						}
-					}
-				}
-			}, HostLock.HEARTBEAT_SECONDS * 1000L, HostLock.HEARTBEAT_SECONDS * 1000L );
-		}
 		if( GitUtils.autoSaveSecondsInterval > 0 && isGitHubSelected() && TokenStore.sessionIsOpened() )
 		{
 			GitUtils.activeAutoSave();
 		}
 		startPlayitTunnelIfConfigured();
-		if( repoFullName != null )
-		{
-			// Latido inmediato fuera de ciclo: el primero programado tarda 5 minutos
-			// y la direccion de conexion debe estar visible para los invitados YA
-			new Thread( () ->
-			{
-				publishHostDetails();
-				HostLock.heartbeat( repoFullName );
-				jgit.WorldEvents.publish( repoFullName, "host_started" );
-			}, "p2pmss-host-details-publish" ).start();
-		}
 	}
 
-	/** Construye y publica la foto del host que viaja adjunta al lease del candado. */
+	/**
+	 * Compone la direccion publica y la version que viajan en el fichero de
+	 * hosting. Los jugadores no se publican: los invitados los ven en vivo con el
+	 * ping al server.
+	 */
 	private void publishHostDetails()
 	{
 		try
@@ -3023,7 +2842,6 @@ public final class MainFrame
 			PlayitAgentFile agent = serverOpenedDirectory == null
 					? null
 					: PlayitAgentFile.load( serverOpenedDirectory.toPath() );
-			PlayerPresenceTracker.Snapshot presence = playerPresence.snapshot();
 			// El tunel de playit manda; sin tunel se publica la IP publica del host
 			// con el puerto del server, que es lo que un peer pega en Minecraft.
 			// Quien elige el camino de la IP abre el puerto en su router el mismo
@@ -3031,29 +2849,25 @@ public final class MainFrame
 			String address = app.PublicAddress.chooseAddress( tunnel,
 					tunnel == null || tunnel.isBlank() ? app.PublicAddress.resolvePublicIp() : null,
 					actualServerPort );
+			ownAddress = address;
 			HostLock.publishDetails( new HostLock.HostDetails(
 					address,
-					presence.onlineCount(),
-					presence.maxPlayers(),
+					-1,
+					-1,
 					serverOpenedDirectory == null
 							? null
 							: ForgeUtils.getMinecraftVersion( serverOpenedDirectory.toPath() ) ) );
 		}
 		catch( Exception detailFailure )
 		{
-			// La publicacion es cosmetica: un fallo aqui jamas debe frenar el latido
+			// La direccion es cosmetica para el candado: sin ella se hostea igual
 			app.Log.event( "HOST_LOCK", "No se pudo componer la foto del host", detailFailure );
 		}
 	}
 
-	private static void stopHostLockHeartbeat()
+	private static void stopHostServices()
 	{
-		if( hostLockHeartbeatTimer != null )
-		{
-			hostLockHeartbeatTimer.cancel();
-			hostLockHeartbeatTimer = null;
-		}
-		// Sin hosting activo no hay foto que publicar en el siguiente lease
+		// Sin hosting activo no hay direccion que publicar en la siguiente escritura
 		HostLock.clearPublishedDetails();
 	}
 
@@ -3068,7 +2882,7 @@ public final class MainFrame
 		stopPlayitTunnel();
 		activePlayitTunnel = new PlayitTunnel( agent.secret_key, actualServerPort, this::appendDashboardActivity );
 		activePlayitTunnel.start();
-		appendDashboardActivity( "Starting the public playit.gg tunnel…" );
+		appendDashboardActivity( tr( "Opening the public address" ) );
 	}
 
 	private static void stopPlayitTunnel()
@@ -3101,11 +2915,11 @@ public final class MainFrame
 		try
 		{
 			storedAgent.save( serverOpenedDirectory.toPath() );
-			appendDashboardActivity( "Public URL disabled for this world" );
+			appendDashboardActivity( tr( "Public address turned off" ) );
 		}
 		catch( IOException failure )
 		{
-			appendDashboardActivity( "Public URL could not be disabled: " + failure.getMessage() );
+			appendDashboardActivity( tr( "The public address could not be saved: {0}", failure.getMessage() ) );
 		}
 		stopPlayitTunnel();
 	}
@@ -3128,7 +2942,7 @@ public final class MainFrame
 
 			if( agent.secret_key != null && !PlayitTunnel.secretWorks( agent.secret_key ) )
 			{
-				appendDashboardActivity( "The stored playit key was rejected; requesting a new authorization" );
+				appendDashboardActivity( tr( "playit.gg no longer accepts the saved key. Asking for a new one" ) );
 				agent.secret_key = null;
 				agent.tunnel_address = null;
 			}
@@ -3138,11 +2952,11 @@ public final class MainFrame
 				String claimCode = PlayitTunnel.newClaimCode();
 				String claimUrl = PlayitTunnel.claimUrl( claimCode );
 				SwingUtilities.invokeLater( () -> ForgeUtils.openURL( claimUrl ) );
-				appendDashboardActivity( "Authorize the playit.gg tunnel in the opened browser tab (guest works): " + claimUrl );
+				appendDashboardActivity( tr( "Approve the public address in the browser (no account needed): {0}", claimUrl ) );
 				PlayitTunnel.ClaimOutcome outcome = PlayitTunnel.claimAgent( claimCode, 10 * 60 );
 				if( !outcome.ok() )
 				{
-					appendDashboardActivity( "playit.gg authorization failed: " + outcome.error() );
+					appendDashboardActivity( tr( "playit.gg did not approve it: {0}", outcome.error() ) );
 					SwingUtilities.invokeLater( MainFrame.this::refreshDashboardState );
 					return;
 				}
@@ -3155,7 +2969,7 @@ public final class MainFrame
 			}
 			catch( IOException tunnelFailure )
 			{
-				appendDashboardActivity( "playit authorized, but the tunnel is not ready yet: " + tunnelFailure.getMessage() );
+				appendDashboardActivity( tr( "Approved, but the address is not ready yet: {0}", tunnelFailure.getMessage() ) );
 			}
 			try
 			{
@@ -3163,16 +2977,16 @@ public final class MainFrame
 			}
 			catch( IOException failure )
 			{
-				appendDashboardActivity( "Public URL could not be saved: " + failure.getMessage() );
+				appendDashboardActivity( tr( "The public address could not be saved: {0}", failure.getMessage() ) );
 				return;
 			}
 			appendDashboardActivity( agent.tunnel_address != null
-					? "Public URL ready for every host of this world: " + agent.tunnel_address
-					: "playit authorized; the address will appear when the tunnel starts" );
+					? tr( "Public address ready: {0}", agent.tunnel_address )
+					: tr( "Approved. The address appears when the world starts" ) );
 			if( serverIsOn )
 				startPlayitTunnelIfConfigured();
 			SwingUtilities.invokeLater( MainFrame.this::refreshDashboardState );
-		}, "p2pmss-playit-claim" ).start();
+		}, "endershare-playit-claim" ).start();
 	}
 
 }

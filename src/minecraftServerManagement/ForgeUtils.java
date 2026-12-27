@@ -1,5 +1,7 @@
 package minecraftServerManagement;
 
+import static app.Texts.tr;
+
 import java.awt.Desktop;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -30,7 +32,7 @@ import java.util.regex.Pattern;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
-import javax.swing.JOptionPane;
+import view.components.Dialogs;
 import javax.swing.JTextArea;
 import javax.swing.SwingUtilities;
 import javax.xml.parsers.DocumentBuilder;
@@ -75,7 +77,7 @@ public final class ForgeUtils
 		}
 		catch( IOException failure )
 		{
-			JOptionPane.showMessageDialog( null, failure.getMessage(), "Forge download failed", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( failure.getMessage() );
 			return null;
 		}
 	}
@@ -85,7 +87,7 @@ public final class ForgeUtils
 	{
 		if( version == null || !version.matches( "[0-9A-Za-z._+-]+" ) )
 		{
-			throw new IOException( "Select a valid Forge version." );
+			throw new IOException( tr( "Select a valid Forge version." ) );
 		}
 		Files.createDirectories( DIR_INSTALLERS );
 		String url = String.format( "https://maven.minecraftforge.net/net/minecraftforge/forge/%s/forge-%s-installer.jar", version,
@@ -103,7 +105,7 @@ public final class ForgeUtils
 		catch( IOException downloadFailure )
 		{
 			Files.deleteIfExists( partial );
-			throw new IOException( "Forge installer could not be downloaded. Check the connection and retry.", downloadFailure );
+			throw new IOException( tr( "Forge installer could not be downloaded. Check the connection and retry." ), downloadFailure );
 		}
 		return destination;
 	}
@@ -117,11 +119,11 @@ public final class ForgeUtils
 		catch( InterruptedException interrupted )
 		{
 			Thread.currentThread().interrupt();
-			JOptionPane.showMessageDialog( null, "Forge installation was interrupted.", "Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( tr( "Forge installation was interrupted." ) );
 		}
 		catch( IOException failure )
 		{
-			JOptionPane.showMessageDialog( null, failure.getMessage(), "Error", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( failure.getMessage() );
 		}
 	}
 
@@ -131,11 +133,11 @@ public final class ForgeUtils
 	{
 		if( forgeInstallerFile == null || !Files.isRegularFile( forgeInstallerFile ) )
 		{
-			throw new IOException( "The downloaded Forge installer is missing." );
+			throw new IOException( tr( "The downloaded Forge installer is missing." ) );
 		}
 		if( forgeServerInstalationDirectory == null || !Files.isDirectory( forgeServerInstalationDirectory ) )
 		{
-			throw new IOException( "The selected server folder is not accessible." );
+			throw new IOException( tr( "The selected server folder is not accessible." ) );
 		}
 		ProcessBuilder installerProcess = new ProcessBuilder(
 				"java",
@@ -151,7 +153,7 @@ public final class ForgeUtils
 			Process process = installerProcess.start();
 			int exitCode = process.waitFor();
 			if( exitCode != 0 )
-				throw new IOException( "Forge installer exited with code " + exitCode + "." );
+				throw new IOException( tr( "The Forge installer failed (code {0}).", exitCode ) );
 		}
 		finally
 		{
@@ -174,7 +176,7 @@ public final class ForgeUtils
 			}
 			catch( IOException creationFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (eula.txt)", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "eula.txt" ) );
 			}
 		}
 
@@ -202,7 +204,7 @@ public final class ForgeUtils
 		}
 		catch( IOException failure )
 		{
-			JOptionPane.showMessageDialog( null, failure.getMessage(), "Forge catalogue failed", JOptionPane.ERROR_MESSAGE );
+			Dialogs.error( failure.getMessage() );
 			return null;
 		}
 	}
@@ -216,7 +218,7 @@ public final class ForgeUtils
 		}
 		catch( IOException requestFailure )
 		{
-			throw new IOException( "Forge versions could not be loaded. Check the connection and retry.", requestFailure );
+			throw new IOException( tr( "Forge versions could not be loaded. Check the connection and retry." ), requestFailure );
 		}
 	}
 
@@ -248,12 +250,12 @@ public final class ForgeUtils
 			catch( ParserConfigurationException | SAXException parserFailure )
 			{
 				app.Log.event( "FORGE", "Forge maven-metadata.xml could not be parsed", parserFailure );
-				JOptionPane.showMessageDialog( null, "XML metadata parser error", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "XML metadata parser error" ) );
 			}
 			catch( IOException readFailure )
 			{
 				app.Log.event( "FORGE", "Forge maven-metadata.xml could not be read", readFailure );
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (forgeMetadata)", "Error", JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "maven-metadata.xml" ) );
 			}
 
 			// Un catalogo vacio deja el desplegable sin versiones, pero la ventana
@@ -320,33 +322,16 @@ public final class ForgeUtils
 	public static void openModsFolder( Path serverDirectory )
 	{
 		File modsDirectory = serverDirectory.resolve( "mods" ).toFile();
-		// Un servidor recien instalado no tiene carpeta mods: la primera pulsacion
-		// la crea y la segunda ya la abre en el explorador de archivos
-		if( !Files.exists( modsDirectory.toPath() ) )
+		// Un servidor recien instalado no tiene carpeta mods: se crea y se abre
+		try
 		{
-			try
-			{
-				Files.createDirectories( modsDirectory.toPath() );
-			}
-			catch( IOException creationFailure )
-			{
-				app.Log.event( "FORGE", "The mods folder could not be created at " + modsDirectory, creationFailure );
-				JOptionPane.showMessageDialog( null, "Directory not found or inaccessible (mods folder)", "Error",
-						JOptionPane.ERROR_MESSAGE );
-			}
+			Files.createDirectories( modsDirectory.toPath() );
+			Desktop.getDesktop().open( modsDirectory );
 		}
-		else
+		catch( IOException | UnsupportedOperationException openFailure )
 		{
-			try
-			{
-				Desktop.getDesktop().open( modsDirectory );
-			}
-			catch( IOException openFailure )
-			{
-				app.Log.event( "FORGE", "The mods folder could not be opened at " + modsDirectory, openFailure );
-				JOptionPane.showMessageDialog( null, "Directory not found or inaccessible (mods folder)", "Error",
-						JOptionPane.ERROR_MESSAGE );
-			}
+			app.Log.event( "FORGE", "The mods folder could not be opened at " + modsDirectory, openFailure );
+			Dialogs.error( tr( "The folder could not be opened" ), modsDirectory.toString() );
 		}
 	}
 
@@ -501,9 +486,8 @@ public final class ForgeUtils
 
 								if( ZipUtils.existsDirectory( GeneralConfigurationsWindows.USER_OPS_PATH ) )
 								{
-									for( String nickname : ZipUtils
-											.getDataFromPropertiesFile( "userOps", GeneralConfigurationsWindows.USER_OPS_PATH )
-											.split( ", " ) )
+									for( String nickname : GeneralConfigurationsWindows.names(
+											ZipUtils.getDataFromPropertiesFile( "userOps", GeneralConfigurationsWindows.USER_OPS_PATH ) ) )
 									{
 										ForgeUtils.sendCommand( "/op " + nickname, MainFrame.serverProcess, MainFrame.serverWriter );
 									}
@@ -514,7 +498,7 @@ public final class ForgeUtils
 								app.Log.event( "FORGE", "Host services could not be started after the server was ready",
 										hostServicesFailure );
 							}
-						}, "p2pmss-host-services" ).start();
+						}, "endershare-host-services" ).start();
 					}
 					// La respuesta al sondeo de jugadores (un "list" cada pocos segundos)
 					// alimenta al tracker pero no se pinta: solo ensucia la consola
@@ -660,28 +644,56 @@ public final class ForgeUtils
 
 	/**
 	 * Version de Minecraft de un servidor instalado, o null si no se reconoce.
-	 * Fuente primaria: la carpeta {@code versions/} que deja el instalador del
-	 * server (contiene un directorio por version, en la practica uno solo).
+	 * Fuente primaria: la carpeta {@code versions/} que deja el instalador de
+	 * Forge y Fabric (un directorio por version, en la practica uno solo). NeoForge
+	 * no la crea: ahi la version esta en {@code libraries/net/minecraft/server/}.
 	 */
 	public static String getMinecraftVersion( Path serverDirectory )
 	{
 		String result = null;
-		Path versions = serverDirectory == null ? null : serverDirectory.resolve( "versions" );
-		if( versions != null && Files.isDirectory( versions ) )
+		if( serverDirectory != null )
 		{
-			try (var entries = Files.list( versions ))
+			result = newestVersionDirectory( serverDirectory.resolve( "versions" ) );
+			if( result == null )
+				result = newestVersionDirectory( serverDirectory.resolve( "libraries" ).resolve( "net" )
+						.resolve( "minecraft" ).resolve( "server" ) );
+		}
+		return result;
+	}
+
+	/** El nombre de directorio con pinta de version mas alto dentro de {@code parent}, o null. */
+	private static String newestVersionDirectory( Path parent )
+	{
+		String result = null;
+		if( Files.isDirectory( parent ) )
+		{
+			try (var entries = Files.list( parent ))
 			{
 				result = entries
 						.map( entry -> entry.getFileName().toString() )
 						.filter( name -> name.matches( "[0-9]+(\\.[0-9]+)*" ) )
-						.sorted()
-						.reduce( ( first, second ) -> second )
+						.max( ForgeUtils::compareVersions )
 						.orElse( null );
 			}
 			catch( IOException unreadable )
 			{
-				// Sin acceso a versions/ simplemente no se publica la version
+				// Sin acceso a la carpeta simplemente no se publica la version
 			}
+		}
+		return result;
+	}
+
+	/** Orden numerico tramo a tramo: por orden alfabetico la 1.9 salia mas nueva que la 1.21. */
+	static int compareVersions( String left, String right )
+	{
+		String[] leftParts = left.split( "\\." );
+		String[] rightParts = right.split( "\\." );
+		int result = 0;
+		for( int index = 0; index < Math.max( leftParts.length, rightParts.length ) && result == 0; index++ )
+		{
+			int leftPart = index < leftParts.length ? Integer.parseInt( leftParts[index] ) : 0;
+			int rightPart = index < rightParts.length ? Integer.parseInt( rightParts[index] ) : 0;
+			result = Integer.compare( leftPart, rightPart );
 		}
 		return result;
 	}
@@ -758,7 +770,7 @@ public final class ForgeUtils
 		String normalized = allocation == null ? "" : allocation.trim().toUpperCase();
 		Matcher allocationMatcher = Pattern.compile( "^([1-9][0-9]*)([GM])$" ).matcher( normalized );
 		if( !allocationMatcher.matches() )
-			throw new IllegalArgumentException( "RAM must use a value such as 4G or 2048M." );
+			throw new IllegalArgumentException( tr( "RAM must use a value such as 4G or 2048M." ) );
 		long amount = Long.parseLong( allocationMatcher.group( 1 ) );
 		long requestedBytes = "G".equals( allocationMatcher.group( 2 ) )
 				? amount * 1024L * 1024L * 1024L
@@ -770,7 +782,7 @@ public final class ForgeUtils
 		Path jvmArgs = serverDirectory.resolve( "user_jvm_args.txt" );
 		Path path = Files.isRegularFile( jvmArgs ) ? jvmArgs : findMemoryConfigurationScript( serverDirectory );
 		if( path == null )
-			throw new IOException( "No JVM arguments or startup script found" );
+			throw new IOException( tr( "No JVM arguments or startup script found" ) );
 		List<String> lines = Files.readAllLines( path );
 		String replacement = "-Xmx" + normalized;
 		Pattern memoryPattern = Pattern.compile( "-Xmx[0-9]+[GM]", Pattern.CASE_INSENSITIVE );
@@ -787,7 +799,7 @@ public final class ForgeUtils
 		if( !replaced && path.equals( jvmArgs ) )
 			lines.add( replacement );
 		if( !replaced && !path.equals( jvmArgs ) )
-			throw new IOException( "No -Xmx option found in startup script" );
+			throw new IOException( tr( "No -Xmx option found in startup script" ) );
 		Files.write( path, lines );
 	}
 
@@ -892,8 +904,7 @@ public final class ForgeUtils
 			}
 			catch( IOException creationFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (networkName.properties)", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "networkName.properties" ) );
 			}
 		}
 		return true;
@@ -919,8 +930,7 @@ public final class ForgeUtils
 			}
 			catch( IOException readFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (networkName.properties)", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "networkName.properties" ) );
 			}
 		}
 		return "DefaultNetworkName";
@@ -942,8 +952,7 @@ public final class ForgeUtils
 			}
 			catch( IOException writeFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (networkName.properties)", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "networkName.properties" ) );
 			}
 		}
 	}
@@ -953,7 +962,7 @@ public final class ForgeUtils
 	{
 		String normalized = newNetworkName == null ? "" : newNetworkName.trim();
 		if( normalized.isBlank() )
-			throw new IllegalArgumentException( "Network name cannot be empty." );
+			throw new IllegalArgumentException( tr( "Network name cannot be empty." ) );
 		Path dataDirectory = app.AppPaths.data();
 		Files.createDirectories( dataDirectory );
 		Path file = dataDirectory.resolve( "networkName.properties" );
@@ -981,12 +990,14 @@ public final class ForgeUtils
 			try (FileInputStream in = new FileInputStream( serverProperties.toFile() ))
 			{
 				props.load( in );
-				return Integer.parseInt( props.getProperty( "server-port" ) );
+				// Sin la linea, o con algo que no es un numero, Minecraft usa el 25565:
+				// aqui lanzaba una excepcion y el mundo no se podia ni abrir
+				String port = props.getProperty( "server-port", "" ).trim();
+				return port.matches( "[0-9]{1,5}" ) ? Integer.parseInt( port ) : 25565;
 			}
 			catch( IOException readFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (server.properties)", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "server.properties" ) );
 			}
 		}
 		return getSavedServerPort();
@@ -1028,8 +1039,7 @@ public final class ForgeUtils
 			}
 			catch( IOException writeFailure )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (server.properties)", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "server.properties" ) );
 			}
 		}
 		setSavedServerPort( newPort );
@@ -1038,7 +1048,7 @@ public final class ForgeUtils
 	public static void setServerPortChecked( Path serverDirectory, int newPort ) throws IOException
 	{
 		if( newPort < 1 || newPort > 65_535 )
-			throw new IllegalArgumentException( "Port must be between 1 and 65535." );
+			throw new IllegalArgumentException( tr( "Port must be between 1 and 65535." ) );
 		setServerProperty( serverDirectory, "server-port", Integer.toString( newPort ) );
 		setSavedServerPort( newPort );
 	}
@@ -1046,7 +1056,7 @@ public final class ForgeUtils
 	public static void setMaxPlayers( Path serverDirectory, int maxPlayers ) throws IOException
 	{
 		if( maxPlayers < 1 || maxPlayers > 1_000 )
-			throw new IllegalArgumentException( "Max players must be between 1 and 1000." );
+			throw new IllegalArgumentException( tr( "Max players must be between 1 and 1000." ) );
 		setServerProperty( serverDirectory, "max-players", Integer.toString( maxPlayers ) );
 	}
 
@@ -1054,7 +1064,7 @@ public final class ForgeUtils
 	{
 		Path serverProperties = serverDirectory.resolve( "server.properties" );
 		if( !Files.isRegularFile( serverProperties ) )
-			throw new IOException( "server.properties was not found in the selected server." );
+			throw new IOException( tr( "server.properties was not found in the selected server." ) );
 		Properties properties = new Properties();
 		try (InputStream input = Files.newInputStream( serverProperties ))
 		{
@@ -1082,8 +1092,7 @@ public final class ForgeUtils
 			}
 			catch( Exception unreadableConfiguration )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (networkName.properties)", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "networkName.properties" ) );
 			}
 		}
 		return 25565;
@@ -1106,8 +1115,7 @@ public final class ForgeUtils
 			}
 			catch( Exception unreadableConfiguration )
 			{
-				JOptionPane.showMessageDialog( null, "File not found or inaccessible (networkName.properties)", "Error",
-						JOptionPane.ERROR_MESSAGE );
+				Dialogs.error( tr( "A file could not be read or written: {0}", "networkName.properties" ) );
 			}
 		}
 	}

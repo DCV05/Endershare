@@ -1,66 +1,84 @@
 package jgit;
 
+import static app.Texts.tr;
+
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
- * Arbitra qué peer puede hostear un mundo mediante un fichero de lease en GitHub.
+ * Candado de hosting de un mundo: UN fichero {@code endershare.json} en la raiz
+ * del repositorio, en su rama por defecto, junto al mundo. Dice quien hostea,
+ * desde cuando y en que direccion, y quien tiene ganas de jugar.
  *
- * El lease vive como un JSON pequeño en una rama dedicada, de modo que los
- * latidos no ensucian nunca el historial del mundo. Cada escritura pasa por la
- * Contents API con el sha del blob esperado, y eso convierte a GitHub en el
- * árbitro: cuando dos peers compiten, solo un PUT entra y el perdedor recibe un
- * conflicto en vez de pisar el lease del otro.
+ * <p>Sin rama aparte y sin latidos: el fichero se escribe dos veces por sesion
+ * (START y STOP) y ya. La prueba de vida del host no es una fecha sino el
+ * propio server: si contesta al ping de Minecraft en la direccion publicada,
+ * esta vivo; si lleva {@link #UNREACHABLE_TAKEOVER_SECONDS} sin contestar, el
+ * candado se puede tomar. Un host sin direccion publicada no se puede
+ * comprobar, y ahi la decision de tomarlo es de la persona.</p>
  *
- * La frescura no confía jamás en el reloj local. La edad de un lease es la
- * distancia entre la fecha del último commit del fichero de lock y la cabecera
- * Date que GitHub mandó en esa MISMA respuesta, así que un peer con el reloj
- * roto no puede ni acaparar ni robar el lock.
+ * <p>Cada escritura pasa por la Contents API con el sha del fichero esperado:
+ * cuando dos peers compiten, solo un PUT entra y el perdedor recibe un
+ * conflicto en vez de pisar el candado del otro. Eso convierte a GitHub en el
+ * arbitro, igual que antes.</p>
+ *
+ * <p>El fichero es ademas la marca de "este repo es un mundo Endershare": el
+ * descubrimiento de mundos lo busca por nombre.</p>
  */
 public final class HostLock
 {
 
-	// ---- FASE 1 — Contrato del lease ---------------------------------------
+	// ---- FASE 1 — Contrato del candado -------------------------------------
 
-	public static final String LOCK_BRANCH = "host-lock";
-	public static final String LOCK_FILE_PATH = "p2pmss/host-lock.json";
-	/** A heartbeat commit refreshes the lease every 5 minutes while Forge runs. */
-	public static final long HEARTBEAT_SECONDS = 300;
-	/** Three missed heartbeats mean the host is gone and the lock can be taken over. */
-	public static final long DEFAULT_LEASE_SECONDS = 900;
+	/** Nombre fijo: lo leen TODOS los peers; cambiarlo dejaria ciego al que no haya actualizado. */
+	public static final String LOCK_FILE_PATH = "endershare.json";
+	/** Un host cuyo server no contesta durante este tiempo se da por caido. */
+	public static final long UNREACHABLE_TAKEOVER_SECONDS = 600;
+	/** Las ganas de jugar caducan solas: no tiene sentido avisar de una de ayer. */
+	static final long WANT_TO_PLAY_MAX_AGE_SECONDS = 3600;
 
-	public record Status( boolean locked, boolean mine, boolean stale, String hostNickname,
-			Instant lastHeartbeat, long leaseSeconds, String contentSha, HostDetails details )
+	/** Un peer que pulso WANT TO PLAY, con la hora a la que lo hizo. */
+	public record WantToPlay( String nick, Instant at )
 	{
-		/** Nadie hostea: es tambien el default seguro cuando no hay fichero de lock. */
+	}
+
+	/**
+	 * Estado del candado. {@code reachable} solo tiene sentido con {@code locked};
+	 * {@code stale} es "hay host apuntado pero su server lleva demasiado sin
+	 * contestar" y autoriza el relevo automatico.
+	 */
+	public record Status( boolean locked, boolean mine, boolean stale, boolean reachable, String hostNickname,
+			Instant since, String contentSha, HostDetails details, List<WantToPlay> wantsToPlay )
+	{
+		/** Nadie hostea: tambien el default seguro cuando no hay fichero. */
 		static Status free()
 		{
-			return new Status( false, false, false, null, null, DEFAULT_LEASE_SECONDS, null, HostDetails.empty() );
+			return new Status( false, false, false, false, null, null, null, HostDetails.empty(), List.of() );
 		}
 
-		/** Hay lease escrito; quien lo tiene y si esta caducado lo dicen los flags. */
-		static Status held( boolean mine, boolean stale, String hostNickname, Instant lastHeartbeat,
-				long leaseSeconds, String contentSha, HostDetails details )
+		static Status free( String contentSha, List<WantToPlay> wantsToPlay )
 		{
-			return new Status( true, mine, stale, hostNickname, lastHeartbeat, leaseSeconds, contentSha, details );
+			return new Status( false, false, false, false, null, null, contentSha, HostDetails.empty(), wantsToPlay );
 		}
 	}
 
 	/**
-	 * Datos que el host publica junto al lease para que los invitados los vean
-	 * sin mas canal que el propio candado: direccion publica del tunel, aforo y
-	 * version de Minecraft. Todos opcionales: un lease antiguo sin estos campos
-	 * sigue siendo valido (compatibilidad entre versiones mezcladas de peers).
+	 * Datos que el host publica junto al candado: direccion publica, aforo y
+	 * version. Direccion y version salen del fichero; los jugadores, del ping en
+	 * vivo al server (o -1 si no contesta).
 	 */
 	public record HostDetails( String tunnelAddress, int onlinePlayers, int maxPlayers, String minecraftVersion )
 	{
@@ -70,9 +88,33 @@ public final class HostLock
 		}
 	}
 
-	// El host activo la actualiza (tunel arriba, roster cambiado) y cada
-	// escritura del lease la adjunta; los peers solo la leen
+	/**
+	 * @param canTakeOver el host apuntado no contesta (o no publico direccion):
+	 *            la persona puede decidir relevarlo con {@link #acquire(String, boolean)}
+	 */
+	public record AcquireResult( boolean acquired, boolean blockedByPeer, boolean canTakeOver, String message )
+	{
+	}
+
+	// El host que arranca la deja antes de reclamar el candado; los peers solo la leen
 	private static volatile HostDetails publishedDetails = HostDetails.empty();
+	// Prueba de vida; los tests la sustituyen por un stub sin red
+	private static volatile Function<String, app.ServerPing.Result> pinger = app.ServerPing::ping;
+	// Desde cuando no contesta cada host apuntado, para medir el relevo con tiempo
+	// LOCAL transcurrido (dos observaciones del mismo reloj: la hora mal puesta no afecta)
+	private static final Map<String, UnreachableMark> unreachableByRepo = new ConcurrentHashMap<>();
+	// Hosts que han contestado alguna vez: solo de ellos se puede decir que han dejado
+	// de contestar. Quien juega por VPN con el router cerrado no contesta nunca desde
+	// fuera, y darlo por caido dejaba a dos personas abrir el mismo mundo
+	private static final java.util.Set<String> answeredHosts = ConcurrentHashMap.newKeySet();
+
+	private record UnreachableMark( String hostKey, Instant firstFailure )
+	{
+	}
+
+	private HostLock()
+	{
+	}
 
 	public static void publishDetails( HostDetails details )
 	{
@@ -84,18 +126,38 @@ public final class HostLock
 		publishedDetails = HostDetails.empty();
 	}
 
-	public record AcquireResult( boolean acquired, boolean blockedByPeer, String message )
+	/** Solo para tests (tambien los E2E de otro paquete): sustituye el ping real; {@code null} restaura el de verdad. */
+	public static void setPingerForTests( Function<String, app.ServerPing.Result> stub )
 	{
+		pinger = stub == null ? app.ServerPing::ping : stub;
+		unreachableByRepo.clear();
+		answeredHosts.clear();
+		takeoverSeconds = UNREACHABLE_TAKEOVER_SECONDS;
 	}
 
-	// ---- FASE 2 — Ciclo de vida del lock -----------------------------------
+	// Plazo de relevo vigente; los tests lo acortan para no esperar diez minutos
+	private static volatile long takeoverSeconds = UNREACHABLE_TAKEOVER_SECONDS;
+
+	/** Solo para tests: acorta el plazo tras el que un host mudo se da por caido. */
+	public static void setTakeoverSecondsForTests( long seconds )
+	{
+		takeoverSeconds = seconds;
+	}
+
+	// ---- FASE 2 — Ciclo de vida del candado --------------------------------
+
+	/** Reclama el rol de host sin relevar a nadie que pueda estar vivo. */
+	public static AcquireResult acquire( String repoFullName )
+	{
+		return acquire( repoFullName, false );
+	}
 
 	/**
-	 * Reclama el rol de host para este peer. Devuelve una negativa nombrando al
-	 * host actual cuando otro tiene un lease fresco; los lease caducados y el
-	 * lease huérfano de este mismo peer (una caída anterior) se toman en silencio.
+	 * Reclama el rol de host. Con {@code takeOver} se releva a un host que no
+	 * contesta aunque no haya pasado el plazo: es la decision de la persona, y
+	 * nunca vale contra un host que SI contesta.
 	 */
-	public static AcquireResult acquire( String repoFullName )
+	public static AcquireResult acquire( String repoFullName, boolean takeOver )
 	{
 		AcquireResult result;
 		do
@@ -107,7 +169,7 @@ public final class HostLock
 			}
 			catch( Exception invalidSession )
 			{
-				result = new AcquireResult( false, false, "Sign into GitHub again before arbitrating the host lock." );
+				result = new AcquireResult( false, false, false, tr( "Sign into GitHub again before hosting." ) );
 				break;
 			}
 
@@ -115,97 +177,58 @@ public final class HostLock
 			String nickname = userData.get( "nickname" );
 			try
 			{
-				if( !ensureLockBranch( repoFullName, token ) )
-				{
-					result = new AcquireResult( false, false, "The host lock branch could not be prepared on GitHub." );
-					break;
-				}
-
 				Status current = read( repoFullName, token, nickname );
-				if( current.locked() && !current.stale() && !current.mine() )
+				if( current.locked() && !current.mine() && !current.stale() && !(takeOver && !current.reachable()) )
 				{
-					result = new AcquireResult( false, true, refusalMessage( current ) );
+					result = new AcquireResult( false, true, !current.reachable(), refusalMessage( current ) );
 					break;
 				}
 
-				int statusCode = writeLease( repoFullName, token, nickname, current.contentSha(),
-						"Host lock acquired by " + nickname );
+				int statusCode = writeLock( repoFullName, token,
+						lockJson( nickname, Instant.now(), publishedDetails, current.wantsToPlay() ),
+						current.contentSha(), "Endershare: " + nickname + " is hosting" );
 				if( statusCode == 200 || statusCode == 201 )
 				{
 					String how;
 					if( !current.locked() )
-						how = "GitHub host lock acquired.";
+						how = tr( "You are now the host of this world." );
 					else if( current.mine() )
-						how = "Resumed this peer's own host lock.";
+						how = tr( "Resumed your own hosting session." );
 					else
-						how = "Took over a stale host lock from " + current.hostNickname() + ".";
-					result = new AcquireResult( true, false, how );
+						how = tr( "You now have the world open instead of {0}, who was not answering.", current.hostNickname() );
+					result = new AcquireResult( true, false, false, how );
 					break;
 				}
 				if( statusCode == 409 || statusCode == 422 )
 				{
-					// Otro peer ganó la carrera entre la lectura y el PUT: GitHub arbitró
-					// por nosotros, así que releemos para nombrar al ganador de verdad
+					// Otro peer gano la carrera entre la lectura y el PUT: GitHub arbitro
+					// por nosotros, asi que releemos para nombrar al ganador de verdad
 					Status winner = read( repoFullName, token, nickname );
 					if( winner.locked() && !winner.mine() )
-						result = new AcquireResult( false, true, refusalMessage( winner ) );
+						result = new AcquireResult( false, true, !winner.reachable(), refusalMessage( winner ) );
 					else
-						result = new AcquireResult( false, false, "The host lock changed while acquiring it. Try again." );
+						result = new AcquireResult( false, false, false, tr( "The host file changed while claiming it. Try again." ) );
 					break;
 				}
 
-				result = new AcquireResult( false, false, "GitHub rejected the host lock write (HTTP " + statusCode + ")." );
+				result = new AcquireResult( false, false, false, tr( "GitHub error {0}.", statusCode ) );
 			}
 			catch( Exception arbitrationFailure )
 			{
 				// Sin arbitraje no se arranca: dos servidores sobre el mismo mundo
-				// corrompen el historial, y eso no tiene vuelta atrás
-				app.Log.event( "HOST_LOCK", "No se pudo arbitrar el lock de host en " + repoFullName, arbitrationFailure );
-				result = new AcquireResult( false, false,
-						"GitHub could not be reached to arbitrate the host lock. The server was not started to avoid a hosting conflict." );
-			}
-		} while( false );
-		return result;
-	}
-
-	/** Refresca el lease de este peer. Devuelve false cuando el lock ya no es nuestro. */
-	public static boolean heartbeat( String repoFullName )
-	{
-		boolean result;
-		do
-		{
-			try
-			{
-				Map<String, String> userData = TokenStore.getSavedUserData();
-				String token = userData.get( "token" );
-				String nickname = userData.get( "nickname" );
-
-				Status current = read( repoFullName, token, nickname );
-				if( !current.locked() || !current.mine() )
-				{
-					result = false;
-					break;
-				}
-
-				int statusCode = writeLease( repoFullName, token, nickname, current.contentSha(),
-						"Host lock heartbeat by " + nickname );
-				result = statusCode == 200 || statusCode == 201;
-			}
-			catch( Exception heartbeatFailure )
-			{
-				// Un latido perdido no para el mundo: quedan dos antes de que el lease
-				// caduque y otro peer pueda tomarlo
-				app.Log.event( "HOST_LOCK", "Latido del lock fallido en " + repoFullName, heartbeatFailure );
-				result = false;
+				// corrompen el historial, y eso no tiene vuelta atras
+				app.Log.event( "HOST_LOCK", "No se pudo reclamar el hosting de " + repoFullName, arbitrationFailure );
+				result = new AcquireResult( false, false, false,
+						tr( "GitHub could not be reached to check who is hosting. The server was not started to avoid a hosting conflict." ) );
 			}
 		} while( false );
 		return result;
 	}
 
 	/**
-	 * Borra el lease de este peer justo tras el backup de parada verificado, para
-	 * que el rol de host quede libre al instante en vez de esperar a que caduque
-	 * el último latido. Nunca borra el lock de otro peer.
+	 * Deja el mundo libre justo tras el backup de parada. El fichero se queda
+	 * (con {@code host: null}) porque ademas marca el repo como mundo Endershare.
+	 * Nunca libera el hosting de otro peer.
 	 */
 	public static boolean release( String repoFullName )
 	{
@@ -230,31 +253,59 @@ public final class HostLock
 					result = false;
 					break;
 				}
-
-				ObjectNode body = GitUtils.JSON_MAPPER.createObjectNode()
-						.put( "message", "Host lock released by " + nickname )
-						.put( "sha", current.contentSha() )
-						.put( "branch", LOCK_BRANCH );
-				HttpRequest request = GitUtils.authenticatedRequest( contentsUrl( repoFullName ), token )
-						.method( "DELETE", HttpRequest.BodyPublishers.ofString( body.toString() ) )
-						.header( "Content-Type", "application/json" )
-						.build();
-				HttpResponse<String> response = GitUtils.HTTP_CLIENT.send( request, HttpResponse.BodyHandlers.ofString() );
-				result = response.statusCode() == 200;
+				int statusCode = writeLock( repoFullName, token, lockJson( null, null, HostDetails.empty(), List.of() ),
+						current.contentSha(), "Endershare: world is free to host" );
+				result = statusCode == 200 || statusCode == 201;
 			}
 			catch( Exception releaseFailure )
 			{
-				// Si no se pudo borrar, el lease caduca solo por falta de latidos
-				app.Log.event( "HOST_LOCK", "No se pudo liberar el lock de host en " + repoFullName, releaseFailure );
+				// Si no se pudo escribir, el server apagado dejara de contestar y el
+				// candado caducara por si solo
+				app.Log.event( "HOST_LOCK", "No se pudo liberar el hosting de " + repoFullName, releaseFailure );
 				result = false;
 			}
 		} while( false );
 		return result;
 	}
 
-	// ---- FASE 3 — Lectura del lease y frescura -----------------------------
+	/**
+	 * Apunta a este peer en la lista de "quiero jugar" del mundo, para que el
+	 * resto lo vea en el tablero. Poda las entradas caducadas de paso.
+	 */
+	public static boolean wantToPlay( String repoFullName )
+	{
+		boolean result = false;
+		try
+		{
+			Map<String, String> userData = TokenStore.getSavedUserData();
+			String token = userData.get( "token" );
+			String nickname = userData.get( "nickname" );
 
-	/** Estado del lock para mostrarlo en la interfaz, nunca para decidir si se hostea. */
+			Status current = read( repoFullName, token, nickname );
+			List<WantToPlay> wants = new ArrayList<>();
+			for( WantToPlay want : current.wantsToPlay() )
+			{
+				if( !nickname.equalsIgnoreCase( want.nick() ) )
+					wants.add( want );
+			}
+			wants.add( new WantToPlay( nickname, Instant.now() ) );
+			HostDetails details = current.locked() ? current.details() : HostDetails.empty();
+			int statusCode = writeLock( repoFullName, token,
+					lockJson( current.hostNickname(), current.since(), details, wants ),
+					current.contentSha(), "Endershare: " + nickname + " wants to play" );
+			result = statusCode == 200 || statusCode == 201;
+		}
+		catch( Exception publishFailure )
+		{
+			// Es informativo: un fallo aqui no rompe nada
+			app.Log.event( "HOST_LOCK", "No se pudo publicar 'quiero jugar' en " + repoFullName, publishFailure );
+		}
+		return result;
+	}
+
+	// ---- FASE 3 — Lectura y prueba de vida ---------------------------------
+
+	/** Estado del candado para la interfaz, nunca para decidir si se hostea. */
 	public static Status readStatus( String repoFullName )
 	{
 		Status result;
@@ -267,7 +318,7 @@ public final class HostLock
 		{
 			// Default seguro para la vista: quien decide de verdad es acquire(), que
 			// ante un fallo de red se niega a arrancar
-			app.Log.event( "HOST_LOCK", "No se pudo leer el estado del lock en " + repoFullName, readFailure );
+			app.Log.event( "HOST_LOCK", "No se pudo leer el fichero de hosting de " + repoFullName, readFailure );
 			result = Status.free();
 		}
 		return result;
@@ -278,95 +329,80 @@ public final class HostLock
 		Status result;
 		do
 		{
-			HttpRequest request = GitUtils.authenticatedRequest( contentsUrl( repoFullName ) + "?ref=" + LOCK_BRANCH, token )
-					.GET().build();
+			HttpRequest request = GitUtils.authenticatedRequest( contentsUrl( repoFullName ), token ).GET().build();
 			HttpResponse<String> response = GitUtils.HTTP_CLIENT.send( request, HttpResponse.BodyHandlers.ofString() );
 			if( response.statusCode() == 404 )
 			{
-				// Sin fichero de lock no hay host: nadie ha reclamado nunca este mundo
+				// Sin fichero no hay host: nadie ha hosteado nunca este mundo desde la app
 				result = Status.free();
 				break;
 			}
 			// Un error distinto de 404 NO es "libre": propagarlo evita que dos peers
 			// se crean host porque GitHub devolvio un 500
 			if( response.statusCode() != 200 )
-				throw new IllegalStateException( "Host lock read failed: HTTP " + response.statusCode() );
+				throw new IllegalStateException( "Host file read failed: HTTP " + response.statusCode() );
 
 			JsonNode file = GitUtils.JSON_MAPPER.readTree( response.body() );
 			String contentSha = file.path( "sha" ).asText( null );
 			String encoded = file.path( "content" ).asText( "" ).replace( "\n", "" ).replace( "\r", "" );
 			byte[] decoded = Base64.getDecoder().decode( encoded );
-			JsonNode lease = GitUtils.JSON_MAPPER.readTree( new String( decoded, StandardCharsets.UTF_8 ) );
+			JsonNode lock = GitUtils.JSON_MAPPER.readTree( new String( decoded, StandardCharsets.UTF_8 ) );
 
-			String host = lease.path( "host_nickname" ).asText( null );
-			long leaseSeconds = lease.path( "lease_seconds" ).asLong( DEFAULT_LEASE_SECONDS );
-			if( leaseSeconds <= 0 )
-				leaseSeconds = DEFAULT_LEASE_SECONDS;
+			List<WantToPlay> wants = wantsFrom( lock );
+			String host = lock.path( "host" ).asText( null );
+			if( host == null || host.isBlank() )
+			{
+				unreachableByRepo.remove( repoFullName );
+				result = Status.free( contentSha, wants );
+				break;
+			}
+			Instant since = parseInstant( lock.path( "since" ).asText( null ) );
+			HostDetails published = detailsFrom( lock );
 
-			Heartbeat heartbeat = lastLockCommit( repoFullName, token );
-			// Sin fecha de commit se considera caducado: mejor permitir el relevo que
-			// dejar un mundo bloqueado para siempre por un lease ilegible
-			boolean stale = heartbeat.commitDate() == null
-					|| Duration.between( heartbeat.commitDate(), heartbeat.serverNow() ).getSeconds() > leaseSeconds;
-			boolean mine = host != null && host.equals( myNickname );
-			result = Status.held( mine, stale, host, heartbeat.commitDate(), leaseSeconds, contentSha,
-					detailsFrom( lease ) );
+			// La prueba de vida: el server del host contesta o no contesta
+			app.ServerPing.Result ping = published.tunnelAddress() == null || published.tunnelAddress().isBlank()
+					? app.ServerPing.Result.unreachable()
+					: pinger.apply( published.tunnelAddress() );
+			String hostKey = repoFullName + "|" + host + "|" + since;
+			boolean stale = !ping.reachable() && answeredHosts.contains( hostKey )
+					&& unreachableFor( repoFullName, hostKey ) >= takeoverSeconds;
+			if( ping.reachable() )
+			{
+				answeredHosts.add( hostKey );
+				unreachableByRepo.remove( repoFullName );
+			}
+
+			HostDetails live = new HostDetails( published.tunnelAddress(),
+					ping.reachable() ? ping.onlinePlayers() : -1,
+					ping.reachable() ? ping.maxPlayers() : -1,
+					ping.reachable() && ping.version() != null ? ping.version() : published.minecraftVersion() );
+			boolean mine = host.equals( myNickname );
+			result = new Status( true, mine, stale, ping.reachable(), host, since, contentSha, live, wants );
 		} while( false );
 		return result;
 	}
 
-	private record Heartbeat( Instant commitDate, Instant serverNow )
+	/** Segundos que lleva sin contestar el host apuntado; empieza a contar en la primera falta. */
+	private static long unreachableFor( String repoFullName, String hostKey )
 	{
+		Instant now = Instant.now();
+		UnreachableMark mark = unreachableByRepo.compute( repoFullName, ( repo, known ) ->
+				known == null || !known.hostKey().equals( hostKey ) ? new UnreachableMark( hostKey, now ) : known );
+		return Duration.between( mark.firstFailure(), now ).getSeconds();
 	}
 
-	/** La edad del lease sale de la fecha de commit y la cabecera Date de GitHub, jamas del reloj local. */
-	private static Heartbeat lastLockCommit( String repoFullName, String token ) throws Exception
+	// ---- FASE 4 — Formato del fichero --------------------------------------
+
+	private static int writeLock( String repoFullName, String token, ObjectNode lock, String expectedSha,
+			String commitMessage ) throws Exception
 	{
-		Heartbeat result;
-		do
-		{
-			String url = GitUtils.githubApiBase() + "/repos/" + encodedRepo( repoFullName )
-					+ "/commits?path=" + LOCK_FILE_PATH + "&sha=" + LOCK_BRANCH + "&per_page=1";
-			HttpRequest request = GitUtils.authenticatedRequest( url, token ).GET().build();
-			HttpResponse<String> response = GitUtils.HTTP_CLIENT.send( request, HttpResponse.BodyHandlers.ofString() );
-
-			// Si GitHub no manda Date caemos al reloj local: es el unico momento en
-			// que se usa, y solo para no quedarnos sin referencia temporal
-			Instant serverNow = response.headers().firstValue( "Date" )
-					.map( date -> ZonedDateTime.parse( date, DateTimeFormatter.RFC_1123_DATE_TIME ).toInstant() )
-					.orElse( Instant.now() );
-			if( response.statusCode() != 200 )
-			{
-				result = new Heartbeat( null, serverNow );
-				break;
-			}
-
-			JsonNode commits = GitUtils.JSON_MAPPER.readTree( response.body() );
-			if( !commits.isArray() || commits.isEmpty() )
-			{
-				result = new Heartbeat( null, serverNow );
-				break;
-			}
-
-			String date = commits.get( 0 ).path( "commit" ).path( "committer" ).path( "date" ).asText( null );
-			result = new Heartbeat( date == null ? null : Instant.parse( date ), serverNow );
-		} while( false );
-		return result;
-	}
-
-	// ---- FASE 4 — Escritura del lease y rama del lock ----------------------
-
-	private static int writeLease( String repoFullName, String token, String nickname,
-			String expectedSha, String commitMessage ) throws Exception
-	{
-		ObjectNode lease = leaseJson( nickname, publishedDetails );
-		String encodedLease = Base64.getEncoder().encodeToString( lease.toString().getBytes( StandardCharsets.UTF_8 ) );
+		String encoded = Base64.getEncoder().encodeToString(
+				GitUtils.JSON_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString( lock ).getBytes( StandardCharsets.UTF_8 ) );
 		ObjectNode body = GitUtils.JSON_MAPPER.createObjectNode()
 				.put( "message", commitMessage )
-				.put( "content", encodedLease )
-				.put( "branch", LOCK_BRANCH );
+				.put( "content", encoded );
 		// Mandar el sha esperado es lo que hace atomica la operacion: sin el, un PUT
-		// ciego pisaria el lease que otro peer acaba de escribir
+		// ciego pisaria lo que otro peer acaba de escribir
 		if( expectedSha != null )
 			body.put( "sha", expectedSha );
 
@@ -377,102 +413,68 @@ public final class HostLock
 		return GitUtils.HTTP_CLIENT.send( request, HttpResponse.BodyHandlers.ofString() ).statusCode();
 	}
 
-	/** Cuerpo del lease. Visible para tests: es el contrato entre host e invitados. */
-	static ObjectNode leaseJson( String nickname, HostDetails details )
+	/** Cuerpo del fichero. Visible para tests: es el contrato entre host e invitados. */
+	static ObjectNode lockJson( String hostNickname, Instant since, HostDetails details, List<WantToPlay> wants )
 	{
-		ObjectNode lease = GitUtils.JSON_MAPPER.createObjectNode()
-				.put( "host_nickname", nickname )
-				.put( "machine", System.getProperty( "user.name", "unknown" ) )
-				.put( "started_at", Instant.now().toString() )
-				.put( "lease_seconds", DEFAULT_LEASE_SECONDS );
-		// Campos opcionales: solo se escriben cuando hay dato, y los lectores
-		// antiguos los ignoran — versiones mezcladas de peers conviven sin drama
-		if( details.tunnelAddress() != null && !details.tunnelAddress().isBlank() )
-			lease.put( "tunnel_address", details.tunnelAddress() );
-		if( details.onlinePlayers() >= 0 )
-			lease.put( "online_players", details.onlinePlayers() );
-		if( details.maxPlayers() >= 0 )
-			lease.put( "max_players", details.maxPlayers() );
-		if( details.minecraftVersion() != null && !details.minecraftVersion().isBlank() )
-			lease.put( "minecraft_version", details.minecraftVersion() );
-		return lease;
-	}
-
-	/** Lado lector del contrato: tolera leases antiguos sin ninguno de los campos. */
-	static HostDetails detailsFrom( JsonNode lease )
-	{
-		return new HostDetails(
-				lease.path( "tunnel_address" ).asText( null ),
-				lease.path( "online_players" ).asInt( -1 ),
-				lease.path( "max_players" ).asInt( -1 ),
-				lease.path( "minecraft_version" ).asText( null ) );
-	}
-
-	static boolean ensureLockBranch( String repoFullName, String token ) throws Exception
-	{
-		boolean result;
-		do
+		ObjectNode lock = GitUtils.JSON_MAPPER.createObjectNode();
+		if( hostNickname == null || hostNickname.isBlank() )
 		{
-			String refUrl = GitUtils.githubApiBase() + "/repos/" + encodedRepo( repoFullName ) + "/git/ref/heads/" + LOCK_BRANCH;
-			HttpResponse<String> existing = GitUtils.HTTP_CLIENT.send(
-					GitUtils.authenticatedRequest( refUrl, token ).GET().build(), HttpResponse.BodyHandlers.ofString() );
-			if( existing.statusCode() == 200 )
-			{
-				result = true;
-				break;
-			}
-			// Solo un 404 significa "no existe todavia"; cualquier otro codigo es un
-			// problema real y no se debe intentar crear la rama a ciegas
-			if( existing.statusCode() != 404 )
-			{
-				result = false;
-				break;
-			}
+			lock.putNull( "host" );
+		}
+		else
+		{
+			lock.put( "host", hostNickname );
+			lock.put( "since", (since == null ? Instant.now() : since).toString() );
+			// Campos opcionales: solo se escriben cuando hay dato
+			if( details.tunnelAddress() != null && !details.tunnelAddress().isBlank() )
+				lock.put( "address", details.tunnelAddress() );
+			if( details.minecraftVersion() != null && !details.minecraftVersion().isBlank() )
+				lock.put( "mc_version", details.minecraftVersion() );
+		}
+		Instant cutoff = Instant.now().minusSeconds( WANT_TO_PLAY_MAX_AGE_SECONDS );
+		ArrayNode wanting = lock.putArray( "wants_to_play" );
+		for( WantToPlay want : wants )
+		{
+			if( want.at() != null && want.at().isAfter( cutoff ) )
+				wanting.addObject().put( "nick", want.nick() ).put( "at", want.at().toString() );
+		}
+		return lock;
+	}
 
-			String repositoryUrl = GitUtils.githubApiBase() + "/repos/" + encodedRepo( repoFullName );
-			HttpResponse<String> repository = GitUtils.HTTP_CLIENT.send(
-					GitUtils.authenticatedRequest( repositoryUrl, token ).GET().build(),
-					HttpResponse.BodyHandlers.ofString() );
-			if( repository.statusCode() != 200 )
-			{
-				result = false;
-				break;
-			}
-			String defaultBranch = GitUtils.JSON_MAPPER.readTree( repository.body() ).path( "default_branch" ).asText( null );
-			if( defaultBranch == null )
-			{
-				result = false;
-				break;
-			}
+	/** Lado lector: tolera ficheros sin ninguno de los campos opcionales. */
+	static HostDetails detailsFrom( JsonNode lock )
+	{
+		return new HostDetails( lock.path( "address" ).asText( null ), -1, -1, lock.path( "mc_version" ).asText( null ) );
+	}
 
-			String baseRefUrl = repositoryUrl + "/git/ref/heads/" + GitUtils.encodePathSegment( defaultBranch );
-			HttpResponse<String> baseRef = GitUtils.HTTP_CLIENT.send(
-					GitUtils.authenticatedRequest( baseRefUrl, token ).GET().build(),
-					HttpResponse.BodyHandlers.ofString() );
-			if( baseRef.statusCode() != 200 )
-			{
-				result = false;
-				break;
-			}
-			String baseSha = GitUtils.JSON_MAPPER.readTree( baseRef.body() ).path( "object" ).path( "sha" ).asText( null );
-			if( baseSha == null )
-			{
-				result = false;
-				break;
-			}
+	static List<WantToPlay> wantsFrom( JsonNode lock )
+	{
+		List<WantToPlay> wants = new ArrayList<>();
+		Instant cutoff = Instant.now().minusSeconds( WANT_TO_PLAY_MAX_AGE_SECONDS );
+		for( JsonNode want : lock.path( "wants_to_play" ) )
+		{
+			String nick = want.path( "nick" ).asText( null );
+			Instant at = parseInstant( want.path( "at" ).asText( null ) );
+			if( nick != null && at != null && at.isAfter( cutoff ) )
+				wants.add( new WantToPlay( nick, at ) );
+		}
+		return List.copyOf( wants );
+	}
 
-			ObjectNode body = GitUtils.JSON_MAPPER.createObjectNode()
-					.put( "ref", "refs/heads/" + LOCK_BRANCH )
-					.put( "sha", baseSha );
-			HttpResponse<String> created = GitUtils.HTTP_CLIENT.send(
-					GitUtils.authenticatedRequest( repositoryUrl + "/git/refs", token )
-							.POST( HttpRequest.BodyPublishers.ofString( body.toString() ) )
-							.header( "Content-Type", "application/json" )
-							.build(),
-					HttpResponse.BodyHandlers.ofString() );
-			// 422 = otro peer creó la rama en la misma carrera; para nosotros vale igual
-			result = created.statusCode() == 201 || created.statusCode() == 422;
-		} while( false );
+	private static Instant parseInstant( String text )
+	{
+		Instant result = null;
+		if( text != null )
+		{
+			try
+			{
+				result = Instant.parse( text );
+			}
+			catch( RuntimeException notAnInstant )
+			{
+				// Fecha ilegible = sin fecha; el candado sigue valiendo
+			}
+		}
 		return result;
 	}
 
@@ -480,8 +482,13 @@ public final class HostLock
 
 	private static String refusalMessage( Status status )
 	{
-		String since = status.lastHeartbeat() == null ? "an unknown time" : status.lastHeartbeat().toString();
-		return status.hostNickname() + " is already hosting this world (last heartbeat: " + since + ").";
+		String since = view.components.When.at( status.since() );
+		String address = status.details() == null ? null : status.details().tunnelAddress();
+		if( !status.reachable() )
+			return tr( "{0} has it open since {1}, but the server is not answering.", status.hostNickname(), since );
+		return address == null || address.isBlank()
+				? tr( "{0} has it open since {1}.", status.hostNickname(), since )
+				: tr( "{0} has it open since {1}. You can go in at {2}.", status.hostNickname(), since, address );
 	}
 
 	private static String contentsUrl( String repoFullName )
@@ -490,7 +497,7 @@ public final class HostLock
 	}
 
 	/** Owner y nombre se codifican por separado: la barra que los une no debe escaparse. */
-	private static String encodedRepo( String repoFullName )
+	public static String encodedRepo( String repoFullName )
 	{
 		int slash = repoFullName.indexOf( '/' );
 		String owner = repoFullName.substring( 0, slash );

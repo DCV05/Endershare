@@ -22,6 +22,7 @@ import org.geysermc.mcprotocollib.network.ClientSession;
 import org.geysermc.mcprotocollib.network.factory.ClientNetworkSessionFactory;
 import org.geysermc.mcprotocollib.protocol.MinecraftProtocol;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -60,6 +61,21 @@ class MinecraftServerE2ETest
 	private Process serverProcess;
 	private MockGitHub github;
 
+	/**
+	 * La carpeta de datos se aisla ANTES que nada.
+	 *
+	 * <p>Se aislaba dentro del ensayo. Si algo fallaba antes de esa linea, el
+	 * {@code tearDown} se ejecutaba igual y su
+	 * {@link TokenStore#invalidateSession()} borraba la sesion de GitHub <b>de
+	 * verdad</b> de quien estuviera corriendo los tests.</p>
+	 */
+	@BeforeEach
+	void isolateTheDataDirectory() throws Exception
+	{
+		System.setProperty( "endershare.dataDirectory",
+				java.nio.file.Files.createDirectories( temporaryDirectory.resolve( "data" ) ).toString() );
+	}
+
 	@AfterEach
 	void tearDown() throws Exception
 	{
@@ -71,8 +87,8 @@ class MinecraftServerE2ETest
 				serverProcess.destroyForcibly();
 		}
 		TokenStore.invalidateSession();
-		System.clearProperty( "p2pmss.dataDirectory" );
-		System.clearProperty( "p2pmss.githubApiBase" );
+		System.clearProperty( "endershare.dataDirectory" );
+		System.clearProperty( "endershare.githubApiBase" );
 		HostLock.clearPublishedDetails();
 		MainFrame.serverOpenedDirectory = null;
 		if( github != null )
@@ -84,8 +100,8 @@ class MinecraftServerE2ETest
 	{
 		// ---- Identidad y GitHub falso --------------------------------------
 		github = MockGitHub.start();
-		System.setProperty( "p2pmss.githubApiBase", github.baseUrl() );
-		System.setProperty( "p2pmss.dataDirectory", temporaryDirectory.resolve( "data" ).toString() );
+		System.setProperty( "endershare.githubApiBase", github.baseUrl() );
+		System.setProperty( "endershare.dataDirectory", temporaryDirectory.resolve( "data" ).toString() );
 		assertTrue( TokenStore.saveUserData( "hostA", "hostA@example.test", "token-hostA" ) );
 		String worldRepo = "dcv/e2e-world";
 		github.registerRepository( worldRepo );
@@ -107,7 +123,7 @@ class MinecraftServerE2ETest
 				simulation-distance=4
 				spawn-protection=0
 				max-players=4
-				motd=P2PMSS E2E
+				motd=Endershare E2E
 				""".formatted( port ) );
 
 		// ---- Enlazar el backup y coger el candado, como el flujo real ------
@@ -154,10 +170,10 @@ class MinecraftServerE2ETest
 
 		assertTrue( ready.await( 240, TimeUnit.SECONDS ), "El server no llego a Done. Consola:\n" + consoleTail( console ) );
 
-		// ---- Publicar la foto del host como hace la app --------------------
-		HostLock.publishDetails( new HostLock.HostDetails( "127.0.0.1:" + port,
-				presence.snapshot().onlineCount(), presence.snapshot().maxPlayers(), MINECRAFT_VERSION ) );
-		assertTrue( HostLock.heartbeat( worldRepo ) );
+		// ---- El server real contesta al ping de lista: es la prueba de vida ----
+		app.ServerPing.Result alive = app.ServerPing.ping( "127.0.0.1:" + port );
+		assertTrue( alive.reachable(), "el server de Minecraft debe contestar al status ping" );
+		assertEquals( presence.snapshot().maxPlayers(), alive.maxPlayers() );
 
 		// ---- Un JUGADOR real entra por protocolo ---------------------------
 		MinecraftProtocol protocol = new MinecraftProtocol( BOT_NAME );

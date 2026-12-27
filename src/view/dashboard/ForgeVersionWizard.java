@@ -1,22 +1,23 @@
 package view.dashboard;
 
+import static app.Texts.tr;
+
+import view.components.Status;
+import view.components.Ui;
+import view.components.UiButton;
+import view.dashboard.DashboardTheme.ButtonKind;
+
 import javax.swing.BorderFactory;
-import javax.swing.Box;
-import javax.swing.BoxLayout;
-import javax.swing.JButton;
+import javax.swing.DefaultListCellRenderer;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.SwingWorker;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Font;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.Insets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -64,18 +65,18 @@ public final class ForgeVersionWizard extends JPanel
 		VersionCatalog load( String loader ) throws Exception;
 	}
 
-	private static final String MINECRAFT_PLACEHOLDER = "Select Minecraft version";
-	private static final String FORGE_PLACEHOLDER = "Select build";
+	/** Primera opcion de cada desplegable: vale «sin elegir» y se lee en el idioma puesto. */
+	private static final String NOT_CHOSEN = "";
 
 	private final JComboBox<String> loaderSelect = new JComboBox<>( new String[]{"Forge", "Fabric"} );
 	private final JComboBox<String> minecraftSelect = new JComboBox<>();
 	private final JComboBox<String> forgeSelect = new JComboBox<>();
-	private final JLabel statusLabel = DashboardTheme.label( "Loading Forge catalogue…", DashboardTheme.TEXT_MUTED, 11, Font.PLAIN );
-	private final JLabel stepLabel = DashboardTheme.eyebrow( "STEP 1 OF 2 · VERSION" );
+	private final JLabel statusLabel = Ui.dim( "" );
+	private final JLabel title = Ui.title( tr( "New world" ) );
 	private final JProgressBar progress = new JProgressBar();
-	private final JButton secondaryButton = new JButton( "VIEW EULA" );
-	private final JButton cancelButton = new JButton( "CANCEL" );
-	private final JButton primaryButton = new JButton( "INSTALL SERVER" );
+	private final UiButton secondaryButton = new UiButton( tr( "Read it" ), ButtonKind.QUIET );
+	private final UiButton cancelButton = new UiButton( tr( "Cancel" ), ButtonKind.SECONDARY );
+	private final UiButton primaryButton = new UiButton( tr( "Create" ), ButtonKind.PRIMARY );
 	private final Map<String, List<String>> forgeByMinecraft = new LinkedHashMap<>();
 	private final Consumer<Selection> installAction;
 	private Runnable primaryAction;
@@ -89,122 +90,65 @@ public final class ForgeVersionWizard extends JPanel
 		Objects.requireNonNull( cancelAction, "cancelAction" );
 
 		setLayout( new BorderLayout() );
-		setBackground( DashboardTheme.APP_BACKGROUND );
-		setBorder( BorderFactory.createEmptyBorder( 24, 28, 20, 28 ) );
-		setPreferredSize( new Dimension( 720, 410 ) );
+		setBackground( DashboardTheme.PANEL_BACKGROUND );
+		setBorder( BorderFactory.createEmptyBorder( 24, 24, 20, 24 ) );
+		setPreferredSize( new Dimension( 640, 320 ) );
 
 		add( buildBody( destination ), BorderLayout.CENTER );
 		add( buildFooter( cancelAction ), BorderLayout.SOUTH );
 		configureSelectors();
-		setBusy( true, "Loading available Minecraft and Forge versions…" );
+		setBusy( true, tr( "Looking for versions…" ) );
 	}
 
 	private JPanel buildBody( Path destination )
 	{
-		JPanel body = new JPanel();
-		body.setOpaque( false );
-		body.setLayout( new BoxLayout( body, BoxLayout.Y_AXIS ) );
-
-		stepLabel.setAlignmentX( Component.LEFT_ALIGNMENT );
-		JLabel title = DashboardTheme.label( "Create Minecraft server", DashboardTheme.TEXT, 26, Font.PLAIN );
-		title.setAlignmentX( Component.LEFT_ALIGNMENT );
-		JLabel subtitle = DashboardTheme.label( "Choose a loader and a compatible pair. Installation runs in the background.",
-				DashboardTheme.TEXT_MUTED, 11, Font.PLAIN );
-		subtitle.setAlignmentX( Component.LEFT_ALIGNMENT );
-		body.add( stepLabel );
-		body.add( Box.createVerticalStrut( 9 ) );
-		body.add( title );
-		body.add( Box.createVerticalStrut( 6 ) );
-		body.add( subtitle );
-		body.add( Box.createVerticalStrut( 20 ) );
-
-		JPanel destinationPanel = new JPanel( new BorderLayout( 14, 0 ) );
-		destinationPanel.setBackground( DashboardTheme.PANEL_BACKGROUND );
-		destinationPanel.setBorder( DashboardTheme.paddedSectionBorder( 12, 14, 12, 14 ) );
-		destinationPanel.add( DashboardTheme.eyebrow( "DESTINATION" ), BorderLayout.WEST );
-		// Absoluta y normalizada: el usuario tiene que poder verificar donde va a
-		// escribir el instalador antes de aceptar, sin ".." ni rutas relativas
+		// Absoluta y normalizada: hay que poder comprobar donde se va a escribir
+		// antes de aceptar, sin «..» ni rutas relativas
 		String destinationPath = destination.toAbsolutePath().normalize().toString();
-		JLabel path = DashboardTheme.label( destinationPath, DashboardTheme.TEXT, 11, Font.PLAIN );
-		destinationPanel.add( path, BorderLayout.CENTER );
-		destinationPanel.setAlignmentX( Component.LEFT_ALIGNMENT );
-		destinationPanel.setMaximumSize( new Dimension( Integer.MAX_VALUE, 52 ) );
-		body.add( destinationPanel );
-		body.add( Box.createVerticalStrut( 14 ) );
+		JLabel path = Ui.dim( tr( "It is created in {0}", destinationPath ) );
+		path.setToolTipText( destinationPath );
 
-		JPanel selectors = new JPanel( new GridBagLayout() );
-		selectors.setOpaque( false );
-		GridBagConstraints constraints = new GridBagConstraints();
-		constraints.gridy = 0;
-		constraints.weightx = 0.34;
-		constraints.fill = GridBagConstraints.HORIZONTAL;
-		constraints.insets = new Insets( 0, 0, 0, 7 );
-		selectors.add( field( "SERVER TYPE", loaderSelect, "Forge for mods, Fabric is lighter" ), constraints );
-		constraints.gridx = 1;
-		constraints.weightx = 0.33;
-		constraints.insets = new Insets( 0, 7, 0, 7 );
-		selectors.add( field( "MINECRAFT VERSION", minecraftSelect, "Filters compatible builds" ), constraints );
-		constraints.gridx = 2;
-		constraints.insets = new Insets( 0, 7, 0, 0 );
-		selectors.add( field( "LOADER BUILD", forgeSelect, "Forge installer or Fabric loader" ), constraints );
-		selectors.setAlignmentX( Component.LEFT_ALIGNMENT );
-		selectors.setMaximumSize( new Dimension( Integer.MAX_VALUE, 105 ) );
-		body.add( selectors );
-		body.add( Box.createVerticalStrut( 16 ) );
+		describe( minecraftSelect );
+		describe( forgeSelect );
+		JPanel selectors = Ui.columns( 16, new double[]{ -1, -1, -1 },
+				field( tr( "Type" ), loaderSelect, tr( "Fabric is the lighter one" ) ),
+				field( "Minecraft", minecraftSelect, " " ),
+				field( tr( "Version of the loader" ), forgeSelect, " " ) );
 
-		statusLabel.setAlignmentX( Component.LEFT_ALIGNMENT );
 		progress.setIndeterminate( true );
-		progress.setBorder( BorderFactory.createEmptyBorder() );
-		progress.setBackground( DashboardTheme.HAIRLINE );
-		progress.setForeground( DashboardTheme.GREEN );
-		progress.setMaximumSize( new Dimension( Integer.MAX_VALUE, 2 ) );
-		progress.setAlignmentX( Component.LEFT_ALIGNMENT );
-		body.add( statusLabel );
-		body.add( Box.createVerticalStrut( 9 ) );
-		body.add( progress );
-		body.add( Box.createVerticalGlue() );
-		return body;
+		progress.setBorderPainted( false );
+		progress.setPreferredSize( new Dimension( 100, 3 ) );
+		return Ui.stack( 16, title, path, selectors, statusLabel, progress );
 	}
 
-	private JPanel field( String label, JComboBox<String> input, String helper )
+	private static JPanel field( String label, JComboBox<String> input, String helper )
 	{
-		JPanel panel = new JPanel();
-		panel.setOpaque( false );
-		panel.setLayout( new BoxLayout( panel, BoxLayout.Y_AXIS ) );
-		JLabel heading = DashboardTheme.eyebrow( label );
-		JLabel description = DashboardTheme.label( helper, DashboardTheme.TEXT_DIM, 10, Font.PLAIN );
-		heading.setAlignmentX( Component.LEFT_ALIGNMENT );
-		input.setAlignmentX( Component.LEFT_ALIGNMENT );
-		description.setAlignmentX( Component.LEFT_ALIGNMENT );
-		input.setMaximumSize( new Dimension( Integer.MAX_VALUE, 36 ) );
-		input.setPrototypeDisplayValue( "1.20.1-47.3.0              " );
-		DashboardTheme.styleInput( input );
-		panel.add( heading );
-		panel.add( Box.createVerticalStrut( 7 ) );
-		panel.add( input );
-		panel.add( Box.createVerticalStrut( 5 ) );
-		panel.add( description );
-		return panel;
+		return Ui.stack( 6, Ui.caption( label ), input, Ui.caption( helper ) );
+	}
+
+	private static void describe( JComboBox<String> select )
+	{
+		select.setRenderer( new DefaultListCellRenderer()
+		{
+			@Override
+			public Component getListCellRendererComponent( JList<?> list, Object value, int index, boolean selected, boolean focused )
+			{
+				Object shown = value == null || NOT_CHOSEN.equals( value ) ? tr( "Choose" ) : value;
+				return super.getListCellRendererComponent( list, shown, index, selected, focused );
+			}
+		} );
 	}
 
 	private JPanel buildFooter( Runnable cancelAction )
 	{
-		JPanel footer = new JPanel( new FlowLayout( FlowLayout.RIGHT, 8, 0 ) );
-		footer.setOpaque( false );
-		footer.setBorder( BorderFactory.createMatteBorder( 1, 0, 0, 0, DashboardTheme.HAIRLINE ) );
+		JPanel footer = Ui.trailing( secondaryButton, cancelButton, primaryButton );
 		secondaryButton.setVisible( false );
-		DashboardTheme.styleButton( secondaryButton, DashboardTheme.ButtonKind.QUIET );
-		DashboardTheme.styleButton( cancelButton, DashboardTheme.ButtonKind.SECONDARY );
-		DashboardTheme.styleButton( primaryButton, DashboardTheme.ButtonKind.PRIMARY );
 		cancelButton.addActionListener( event -> cancelAction.run() );
 		primaryButton.addActionListener( event ->
 		{
 			if( primaryAction != null )
 				primaryAction.run();
 		} );
-		footer.add( secondaryButton );
-		footer.add( cancelButton );
-		footer.add( primaryButton );
 		return footer;
 	}
 
@@ -234,7 +178,7 @@ public final class ForgeVersionWizard extends JPanel
 		if( catalogLoader == null )
 			return;
 		String loader = selectedLoader();
-		setBusy( true, "Loading available Minecraft and " + loader + " versions…" );
+		setBusy( true, tr( "Looking for versions of {0}…", loader ) );
 		new SwingWorker<VersionCatalog, Void>()
 		{
 			@Override
@@ -291,11 +235,11 @@ public final class ForgeVersionWizard extends JPanel
 		List<String> minecraftVersions = new ArrayList<>( new LinkedHashSet<>( forgeByMinecraft.keySet() ) );
 		Collections.reverse( minecraftVersions );
 		minecraftSelect.removeAllItems();
-		minecraftSelect.addItem( MINECRAFT_PLACEHOLDER );
+		minecraftSelect.addItem( NOT_CHOSEN );
 		minecraftVersions.forEach( minecraftSelect::addItem );
 		forgeSelect.removeAllItems();
-		forgeSelect.addItem( FORGE_PLACEHOLDER );
-		setBusy( false, minecraftVersions.size() + " Minecraft releases available" );
+		forgeSelect.addItem( NOT_CHOSEN );
+		setBusy( false, tr( "{0} versions of Minecraft to choose from", minecraftVersions.size() ) );
 		updateInstallAvailability();
 	}
 
@@ -304,7 +248,7 @@ public final class ForgeVersionWizard extends JPanel
 	private void populateForgeVersions()
 	{
 		forgeSelect.removeAllItems();
-		forgeSelect.addItem( FORGE_PLACEHOLDER );
+		forgeSelect.addItem( NOT_CHOSEN );
 		Object selected = minecraftSelect.getSelectedItem();
 		boolean knownMinecraftVersion = selected != null && forgeByMinecraft.containsKey( selected.toString() );
 		if( knownMinecraftVersion )
@@ -313,7 +257,7 @@ public final class ForgeVersionWizard extends JPanel
 			Collections.reverse( versions );
 			versions.forEach( forgeSelect::addItem );
 			forgeSelect.setEnabled( true );
-			statusLabel.setText( versions.size() + " compatible " + selectedLoader() + " builds" );
+			statusLabel.setText( tr( "{0} versions of {1} work with it. The newest is on top.", versions.size(), selectedLoader() ) );
 		}
 		else
 		{
@@ -337,7 +281,7 @@ public final class ForgeVersionWizard extends JPanel
 		Selection result = null;
 		Object minecraft = minecraftSelect.getSelectedItem();
 		Object forge = forgeSelect.getSelectedItem();
-		boolean placeholderPending = MINECRAFT_PLACEHOLDER.equals( minecraft ) || FORGE_PLACEHOLDER.equals( forge );
+		boolean placeholderPending = NOT_CHOSEN.equals( minecraft ) || NOT_CHOSEN.equals( forge );
 		if( minecraft != null && forge != null && !placeholderPending )
 			result = new Selection( selectedLoader(), minecraft.toString(), forge.toString() );
 		return result;
@@ -359,15 +303,16 @@ public final class ForgeVersionWizard extends JPanel
 		cancelButton.setEnabled( !busy );
 		progress.setVisible( busy );
 		progress.setIndeterminate( busy );
-		statusLabel.setForeground( busy ? DashboardTheme.AMBER : DashboardTheme.TEXT_MUTED );
+		statusLabel.setIcon( null );
+		statusLabel.setForeground( DashboardTheme.TEXT_MUTED );
 		statusLabel.setText( message );
 		primaryButton.setEnabled( !busy && selection() != null );
 	}
 
 	public void showError( String message )
 	{
-		setBusy( false, message == null || message.isBlank() ? "Forge operation failed." : message );
-		statusLabel.setForeground( DashboardTheme.RED );
+		setBusy( false, message == null || message.isBlank() ? tr( "It could not be installed." ) : message );
+		Ui.mark( statusLabel, Status.BAD, statusLabel.getText() );
 	}
 
 	/**
@@ -378,20 +323,19 @@ public final class ForgeVersionWizard extends JPanel
 	 */
 	public void showEulaStep( Runnable viewEula, Runnable acceptEula )
 	{
-		stepLabel.setText( "STEP 2 OF 2 · MINECRAFT EULA" );
+		title.setText( tr( "Accept the Minecraft licence" ) );
 		loaderSelect.setEnabled( false );
 		minecraftSelect.setEnabled( false );
 		forgeSelect.setEnabled( false );
 		progress.setVisible( false );
 		progress.setIndeterminate( false );
-		statusLabel.setForeground( DashboardTheme.GREEN );
-		statusLabel.setText( selectedLoader() + " is installed. Review and explicitly accept the Minecraft EULA to open it." );
+		Ui.mark( statusLabel, Status.OK, tr( "{0} is installed. Read the licence and accept it to open the world.", selectedLoader() ) );
 		secondaryButton.setVisible( true );
 		for( var listener : secondaryButton.getActionListeners() )
 			secondaryButton.removeActionListener( listener );
 		secondaryButton.addActionListener( event -> viewEula.run() );
 		cancelButton.setEnabled( true );
-		primaryButton.setText( "ACCEPT EULA & OPEN" );
+		primaryButton.setText( tr( "Accept and open" ) );
 		primaryButton.setEnabled( true );
 		primaryAction = acceptEula;
 		revalidate();
@@ -412,7 +356,7 @@ public final class ForgeVersionWizard extends JPanel
 	{
 		return forgeSelect;
 	}
-	JButton primaryButton()
+	UiButton primaryButton()
 	{
 		return primaryButton;
 	}
@@ -432,6 +376,6 @@ public final class ForgeVersionWizard extends JPanel
 		while( root.getCause() != null )
 			root = root.getCause();
 		String rootMessage = root.getMessage();
-		return rootMessage == null ? "Forge operation failed." : rootMessage;
+		return rootMessage == null ? tr( "It could not be installed." ) : rootMessage;
 	}
 }

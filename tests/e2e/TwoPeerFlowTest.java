@@ -11,6 +11,7 @@ import java.util.List;
 
 import org.eclipse.jgit.api.Git;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -27,7 +28,7 @@ import view.MainFrame;
  * cierra. GitHub es {@link MockGitHub}; el repo del mundo es un bare local.
  *
  * <p>Cada peer es un data-dir distinto (la identidad y la sesion viven ahi),
- * cambiado via la system property {@code p2pmss.dataDirectory} que ya usan el
+ * cambiado via la system property {@code endershare.dataDirectory} que ya usan el
  * resto de tests.</p>
  */
 class TwoPeerFlowTest
@@ -37,13 +38,29 @@ class TwoPeerFlowTest
 
 	private MockGitHub github;
 
+	/**
+	 * La carpeta de datos se aisla ANTES que nada.
+	 *
+	 * <p>Se aislaba dentro del ensayo. Si algo fallaba antes de esa linea, el
+	 * {@code tearDown} se ejecutaba igual y su
+	 * {@link TokenStore#invalidateSession()} borraba la sesion de GitHub <b>de
+	 * verdad</b> de quien estuviera corriendo los tests.</p>
+	 */
+	@BeforeEach
+	void isolateTheDataDirectory() throws Exception
+	{
+		System.setProperty( "endershare.dataDirectory",
+				java.nio.file.Files.createDirectories( temporaryDirectory.resolve( "data" ) ).toString() );
+	}
+
 	@AfterEach
 	void tearDownSession()
 	{
 		TokenStore.invalidateSession();
-		System.clearProperty( "p2pmss.dataDirectory" );
-		System.clearProperty( "p2pmss.githubApiBase" );
+		System.clearProperty( "endershare.dataDirectory" );
+		System.clearProperty( "endershare.githubApiBase" );
 		HostLock.clearPublishedDetails();
+		HostLock.setPingerForTests( null );
 		MainFrame.serverOpenedDirectory = null;
 		if( github != null )
 			github.close();
@@ -52,7 +69,7 @@ class TwoPeerFlowTest
 	/** Cambia de peer: su data-dir y su sesion de GitHub propios. */
 	private void actAs( String nickname, Path dataDirectory )
 	{
-		System.setProperty( "p2pmss.dataDirectory", dataDirectory.toString() );
+		System.setProperty( "endershare.dataDirectory", dataDirectory.toString() );
 		HostLock.clearPublishedDetails();
 		assertTrue( TokenStore.saveUserData( nickname, nickname + "@example.test", "token-" + nickname ) );
 	}
@@ -61,7 +78,7 @@ class TwoPeerFlowTest
 	void hostPublishesGuestSeesAndInheritsTheWorld() throws Exception
 	{
 		github = MockGitHub.start();
-		System.setProperty( "p2pmss.githubApiBase", github.baseUrl() );
+		System.setProperty( "endershare.githubApiBase", github.baseUrl() );
 		String worldRepo = "dcv/farmland";
 		github.registerRepository( worldRepo );
 
@@ -81,13 +98,14 @@ class TwoPeerFlowTest
 		assertTrue( GitUtils.createRepoInPath( hostServer ) );
 		assertTrue( GitUtils.linkLocalRepoToExternal( remote.toUri().toString(), "unused", hostServer ) );
 
-		// ---- El HOST arbitra el candado y publica su foto ------------------
+		// ---- El HOST reclama el hosting con su direccion dentro ------------
+		// El server del host "contesta" al ping: es la prueba de vida
+		HostLock.setPingerForTests( address -> new app.ServerPing.Result( true, 1, 4, "1.21.7" ) );
+		HostLock.publishDetails( new HostLock.HostDetails( "farm.craft.ply.gg:25565", -1, -1, "1.21.7" ) );
 		HostLock.AcquireResult acquired = HostLock.acquire( worldRepo );
 		assertTrue( acquired.acquired(), acquired.message() );
-
-		HostLock.publishDetails( new HostLock.HostDetails( "farm.craft.ply.gg:25565", 1, 4, "1.21.7" ) );
-		assertTrue( HostLock.heartbeat( worldRepo ) );
-		assertEquals( "farm.craft.ply.gg:25565", github.currentLease( worldRepo ).path( "tunnel_address" ).asText() );
+		assertEquals( "farm.craft.ply.gg:25565", github.currentLease( worldRepo ).path( "address" ).asText() );
+		assertEquals( "hostA", github.currentLease( worldRepo ).path( "host" ).asText() );
 
 		// ---- El INVITADO ve el mundo vivo con el escaner -------------------
 		Path guestData = Files.createDirectories( temporaryDirectory.resolve( "data-guest" ) );
@@ -139,44 +157,45 @@ class TwoPeerFlowTest
 		assertTrue( mine.locked() && mine.mine() );
 		assertNotNull( github.currentLease( worldRepo ) );
 		assertTrue( HostLock.release( worldRepo ) );
+		// El fichero se queda como marca de mundo Endershare, con host vacio
+		assertTrue( github.currentLease( worldRepo ).path( "host" ).isNull() );
 	}
 
 	@Test
-	void aStaleLeaseFromACrashedHostCanBeTakenOver() throws Exception
+	void aCrashedHostWhoseServerStopsAnsweringCanBeTakenOver() throws Exception
 	{
 		github = MockGitHub.start();
-		System.setProperty( "p2pmss.githubApiBase", github.baseUrl() );
+		System.setProperty( "endershare.githubApiBase", github.baseUrl() );
 		String worldRepo = "dcv/farmland";
 		github.registerRepository( worldRepo );
 
 		Path hostData = Files.createDirectories( temporaryDirectory.resolve( "data-host" ) );
 		actAs( "hostA", hostData );
+		java.util.concurrent.atomic.AtomicBoolean alive = new java.util.concurrent.atomic.AtomicBoolean( true );
+		HostLock.setPingerForTests( address -> alive.get() ? new app.ServerPing.Result( true, 0, 4, "1.21.7" )
+				: app.ServerPing.Result.unreachable() );
+		HostLock.publishDetails( new HostLock.HostDetails( "farm.craft.ply.gg:25565", -1, -1, "1.21.7" ) );
 		assertTrue( HostLock.acquire( worldRepo ).acquired() );
 
-		// El host "muere" sin liberar. Para el otro peer el lease sigue fresco…
+		// El host "muere" sin liberar: su server deja de contestar. Al principio
+		// solo es "no contesta", y no se releva a nadie sin que lo pida la persona
 		Path guestData = Files.createDirectories( temporaryDirectory.resolve( "data-guest" ) );
 		actAs( "guestB", guestData );
-		assertFalse( HostLock.acquire( worldRepo ).acquired() );
+		assertTrue( HostLock.readStatus( worldRepo ).reachable() );
+		alive.set( false );
+		HostLock.AcquireResult refused = HostLock.acquire( worldRepo );
+		assertFalse( refused.acquired() );
+		assertTrue( refused.blockedByPeer() );
+		assertTrue( refused.canTakeOver(), "un host mudo se puede relevar a mano" );
 
-		// …hasta que caduca: el escaner lo marca stale y acquire hace el relevo.
-		// La caducidad se simula envejeciendo el commit del lease en el mock
-		agePublishedLease( worldRepo, HostLock.DEFAULT_LEASE_SECONDS + 60 );
+		// …hasta que pasa el plazo: el escaner lo marca stale y acquire releva solo.
+		// El plazo se acorta a cero para no esperar diez minutos de reloj
+		HostLock.setTakeoverSecondsForTests( 0 );
 		HostLock.Status stale = HostLock.readStatus( worldRepo );
 		assertTrue( stale.locked() && stale.stale() );
 
 		HostLock.AcquireResult takeover = HostLock.acquire( worldRepo );
 		assertTrue( takeover.acquired(), takeover.message() );
-		assertTrue( takeover.message().contains( "stale" ) );
-	}
-
-	/** Retrocede la fecha de commit del lease para simular latidos perdidos. */
-	private void agePublishedLease( String repoFullName, long seconds ) throws Exception
-	{
-		java.lang.reflect.Field repositories = MockGitHub.class.getDeclaredField( "repositories" );
-		repositories.setAccessible( true );
-		Object state = ((java.util.Map<?, ?>) repositories.get( github )).get( repoFullName );
-		java.lang.reflect.Field committedAt = state.getClass().getDeclaredField( "lockCommittedAt" );
-		committedAt.setAccessible( true );
-		committedAt.set( state, java.time.Instant.now().minusSeconds( seconds ) );
+		assertTrue( takeover.message().contains( "hostA" ) );
 	}
 }

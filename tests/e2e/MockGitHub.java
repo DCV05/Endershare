@@ -2,7 +2,6 @@ package e2e;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -10,21 +9,18 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.time.Instant;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * GitHub falso para los tests E2E: implementa, con la misma semantica que la
- * API real, los unicos endpoints que la app usa — el fichero del host-lock por
- * Contents API (con el check de sha que hace atomico el arbitraje), las refs de
- * la rama del lock y la fecha de commit del ultimo latido.
+ * API real, los unicos endpoints que la app usa para el hosting — el fichero
+ * {@code endershare.json} por Contents API en la rama por defecto, con el
+ * check de sha que hace atomico el arbitraje.
  *
  * <p>Con esto, el flujo completo host/invitado se prueba en cada push del CI
  * sin red, sin cuenta y sin cuota: la app apunta aqui via la system property
- * {@code p2pmss.githubApiBase} que ya existe para tests.</p>
+ * {@code endershare.githubApiBase} que ya existe para tests.</p>
  */
 public final class MockGitHub implements AutoCloseable
 {
@@ -35,14 +31,10 @@ public final class MockGitHub implements AutoCloseable
 
 	private static final class RepoState
 	{
-		final String defaultBranch = "master";
-		final Set<String> branches = new HashSet<>( Set.of( "master" ) );
+		final String defaultBranch = "main";
 		String lockContentBase64;
 		String lockSha;
-		Instant lockCommittedAt;
 		int shaCounter;
-		final Map<String, String> eventFiles = new java.util.LinkedHashMap<>();
-		int eventEtagVersion;
 	}
 
 	private final Map<String, RepoState> repositories = new HashMap<>();
@@ -72,7 +64,7 @@ public final class MockGitHub implements AutoCloseable
 		repositories.put( repoFullName, new RepoState() );
 	}
 
-	/** Para asserts: el JSON del lease publicado tal y como lo veria un peer. */
+	/** Para asserts: el JSON del fichero de hosting tal y como lo veria un peer. */
 	public synchronized JsonNode currentLease( String repoFullName ) throws IOException
 	{
 		RepoState repo = repositories.get( repoFullName );
@@ -120,46 +112,9 @@ public final class MockGitHub implements AutoCloseable
 			{
 				respond( exchange, 200, "{\"default_branch\":\"" + repo.defaultBranch + "\"}" );
 			}
-			else if( rest.startsWith( "git/ref/heads/" ) && "GET".equals( method ) )
-			{
-				String branch = rest.substring( "git/ref/heads/".length() );
-				if( repo.branches.contains( branch ) )
-					respond( exchange, 200, "{\"object\":{\"sha\":\"base-" + branch + "\"}}" );
-				else
-					respond( exchange, 404, "{\"message\":\"Not Found\"}" );
-			}
-			else if( "git/refs".equals( rest ) && "POST".equals( method ) )
-			{
-				JsonNode body = JSON.readTree( exchange.getRequestBody() );
-				String ref = body.path( "ref" ).asText( "" ).replace( "refs/heads/", "" );
-				// 422 si ya existe: identico a la carrera real entre dos peers
-				if( repo.branches.add( ref ) )
-					respond( exchange, 201, "{\"ref\":\"refs/heads/" + ref + "\"}" );
-				else
-					respond( exchange, 422, "{\"message\":\"Reference already exists\"}" );
-			}
-			else if( "contents/p2pmss/host-lock.json".equals( rest ) )
+			else if( ("contents/" + jgit.HostLock.LOCK_FILE_PATH).equals( rest ) )
 			{
 				handleLockContents( exchange, method, repo );
-			}
-			else if( "contents/p2pmss/events".equals( rest ) && "GET".equals( method ) )
-			{
-				handleEventsListing( exchange, repo );
-			}
-			else if( rest.startsWith( "contents/p2pmss/events/" ) )
-			{
-				handleEventFile( exchange, method, repo, rest.substring( "contents/p2pmss/events/".length() ) );
-			}
-			else if( "commits".equals( rest ) && "GET".equals( method ) )
-			{
-				ArrayNode commits = JSON.createArrayNode();
-				if( repo.lockCommittedAt != null )
-				{
-					ObjectNode commit = commits.addObject();
-					commit.putObject( "commit" ).putObject( "committer" )
-							.put( "date", repo.lockCommittedAt.toString() );
-				}
-				respond( exchange, 200, commits.toString() );
 			}
 			else if( "releases/latest".equals( rest ) && "GET".equals( method ) )
 			{
@@ -213,85 +168,7 @@ public final class MockGitHub implements AutoCloseable
 				boolean creation = repo.lockContentBase64 == null;
 				repo.lockContentBase64 = body.path( "content" ).asText( "" );
 				repo.lockSha = "lock-sha-" + (++repo.shaCounter);
-				repo.lockCommittedAt = Instant.now();
 				respond( exchange, creation ? 201 : 200, "{\"content\":{\"sha\":\"" + repo.lockSha + "\"}}" );
-			}
-			case "DELETE" ->
-			{
-				JsonNode body = JSON.readTree( exchange.getRequestBody() );
-				String expectedSha = body.path( "sha" ).asText( null );
-				if( repo.lockContentBase64 == null )
-				{
-					respond( exchange, 404, "{\"message\":\"Not Found\"}" );
-					return;
-				}
-				if( !repo.lockSha.equals( expectedSha ) )
-				{
-					respond( exchange, 409, "{\"message\":\"sha mismatch\"}" );
-					return;
-				}
-				repo.lockContentBase64 = null;
-				repo.lockSha = null;
-				repo.lockCommittedAt = null;
-				respond( exchange, 200, "{}" );
-			}
-			default -> respond( exchange, 404, "{\"message\":\"Not Found\"}" );
-		}
-	}
-
-	// ---- Canal de eventos: listado con ETag + fichero-por-evento -----------
-
-	private void handleEventsListing( HttpExchange exchange, RepoState repo ) throws IOException
-	{
-		if( repo.eventFiles.isEmpty() )
-		{
-			respond( exchange, 404, "{\"message\":\"Not Found\"}" );
-			return;
-		}
-		// El ETag reproduce lo esencial de la API real: sin cambios, 304 y a otra cosa
-		String etag = "\"events-" + repo.eventEtagVersion + "\"";
-		String requested = exchange.getRequestHeaders().getFirst( "If-None-Match" );
-		exchange.getResponseHeaders().add( "ETag", etag );
-		if( etag.equals( requested ) )
-		{
-			exchange.sendResponseHeaders( 304, -1 );
-			return;
-		}
-		ArrayNode listing = JSON.createArrayNode();
-		for( Map.Entry<String, String> file : repo.eventFiles.entrySet() )
-		{
-			listing.addObject().put( "name", file.getKey() ).put( "sha", file.getValue() );
-		}
-		respond( exchange, 200, listing.toString() );
-	}
-
-	private void handleEventFile( HttpExchange exchange, String method, RepoState repo, String fileName ) throws IOException
-	{
-		switch( method )
-		{
-			case "PUT" ->
-			{
-				JSON.readTree( exchange.getRequestBody() );
-				String sha = "event-sha-" + (++repo.shaCounter);
-				repo.eventFiles.put( fileName, sha );
-				repo.eventEtagVersion++;
-				respond( exchange, 201, "{\"content\":{\"sha\":\"" + sha + "\"}}" );
-			}
-			case "DELETE" ->
-			{
-				JsonNode body = JSON.readTree( exchange.getRequestBody() );
-				String expectedSha = body.path( "sha" ).asText( null );
-				String currentSha = repo.eventFiles.get( fileName );
-				if( currentSha == null )
-					respond( exchange, 404, "{\"message\":\"Not Found\"}" );
-				else if( !currentSha.equals( expectedSha ) )
-					respond( exchange, 409, "{\"message\":\"sha mismatch\"}" );
-				else
-				{
-					repo.eventFiles.remove( fileName );
-					repo.eventEtagVersion++;
-					respond( exchange, 200, "{}" );
-				}
 			}
 			default -> respond( exchange, 404, "{\"message\":\"Not Found\"}" );
 		}

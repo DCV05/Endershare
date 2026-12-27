@@ -6,7 +6,7 @@ import java.nio.file.Path;
 /** Server loader installed in a folder, detected by its on-disk fingerprint. */
 public enum LoaderKind
 {
-	FORGE("Forge"), FABRIC("Fabric");
+	FORGE("Forge"), FABRIC("Fabric"), NEOFORGE("NeoForge");
 
 	private final String displayName;
 
@@ -20,7 +20,12 @@ public enum LoaderKind
 		return displayName;
 	}
 
-	/** Forge es el default: es lo que habia antes de soportar Fabric y no deja huella propia en disco. */
+	/**
+	 * Forge es el default: es lo que habia antes de soportar Fabric y no deja
+	 * huella propia en disco. NeoForge se reconoce por su carpeta de librerias
+	 * ({@code libraries/net/neoforged/neoforge}); arranca con los mismos
+	 * run.sh/run.bat y user_jvm_args.txt que Forge.
+	 */
 	public static LoaderKind detect( Path serverDirectory )
 	{
 		LoaderKind result = FORGE;
@@ -30,7 +35,13 @@ public enum LoaderKind
 				break;
 			Path fabricServerJar = serverDirectory.resolve( FabricInstaller.SERVER_JAR_NAME );
 			if( Files.isRegularFile( fabricServerJar ) )
+			{
 				result = FABRIC;
+				break;
+			}
+			Path neoforgeLibraries = serverDirectory.resolve( "libraries" ).resolve( "net" ).resolve( "neoforged" ).resolve( "neoforge" );
+			if( Files.isDirectory( neoforgeLibraries ) )
+				result = NEOFORGE;
 		} while( false );
 		return result;
 	}

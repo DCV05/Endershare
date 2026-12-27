@@ -1,5 +1,7 @@
 package jgit;
 
+import static app.Texts.tr;
+
 import java.io.IOException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -35,7 +37,7 @@ public final class GitBackupPreflight
 	public static final long MAX_GITHUB_FILE_BYTES = 100L * MEBIBYTE;
 	public static final long COMMIT_BATCH_BYTES = 256L * MEBIBYTE;
 	public static final long MAX_RECOMMENDED_REPOSITORY_BYTES = 10L * 1024L * MEBIBYTE;
-	private static final String BATCH_SIZE_PROPERTY = "p2pmss.gitCommitBatchBytes";
+	private static final String BATCH_SIZE_PROPERTY = "endershare.gitCommitBatchBytes";
 
 	/** A regular file selected for backup, relative to the server root. */
 	public record FileEntry( Path relativePath, long size )
@@ -91,7 +93,7 @@ public final class GitBackupPreflight
 		{
 			if( serverRoot == null || !Files.isDirectory( serverRoot ) )
 			{
-				result = Result.failure( "The selected server folder is not accessible." );
+				result = Result.failure( tr( "The selected server folder is not accessible." ) );
 				break;
 			}
 
@@ -134,12 +136,12 @@ public final class GitBackupPreflight
 			}
 			catch( UnreadableBackupFile unreadable )
 			{
-				result = Result.failure( "The backup cannot read " + portable( unreadable.relativePath ) + "." );
+				result = Result.failure( tr( "A file could not be read or written: {0}", portable( unreadable.relativePath ) ) );
 				break;
 			}
 			catch( IOException walkFailure )
 			{
-				result = Result.failure( "The server folder could not be inspected before backup." );
+				result = Result.failure( tr( "The server folder could not be inspected before backup." ) );
 				break;
 			}
 
@@ -170,15 +172,13 @@ public final class GitBackupPreflight
 			if( !blockedFiles.isEmpty() )
 			{
 				result = Result.rejected( totalBytes, files, largeFiles, blockedFiles,
-						"GitHub blocks files over 100 MiB. Move or reduce " + summarize( blockedFiles )
-								+ " before retrying; no remote repository was created." );
+						tr( "GitHub does not take files over 100 MiB. Move or shrink {0}.", summarize( blockedFiles ) ) );
 				break;
 			}
 			if( totalBytes > MAX_RECOMMENDED_REPOSITORY_BYTES )
 			{
 				result = Result.rejected( totalBytes, files, largeFiles, blockedFiles,
-						"This server needs " + humanSize( totalBytes )
-								+ ". Endershare caps GitHub world repositories at the recommended 10 GiB size; no remote repository was created." );
+						tr( "This world takes {0} and GitHub recommends 10 GiB at most.", humanSize( totalBytes ) ) );
 				break;
 			}
 
@@ -244,12 +244,22 @@ public final class GitBackupPreflight
 				|| "world-import-backups".equals( first )
 				|| "bluemap".equals( first )
 				|| ".fabric".equals( first )
-				|| first.startsWith( ".p2pmss-import-" )
+				|| first.startsWith( ".endershare-import-" )
 				|| ".DS_Store".equals( fileName )
 				|| "session.lock".equals( fileName )
 				// RAM por-maquina: cada peer tiene la suya y compartirla via backup
 				// fue la causa real de dos conflictos de rebase
 				|| "user_jvm_args.txt".equals( fileName )
+				// La reescribe ServerSideMap en cada arranque: si viaja, cada peer
+				// genera un commit por arranque y se pisan el valor puesto a mano
+				|| portable.startsWith( "config/bluemap/" )
+				// Copia que hace Minecraft de level.dat y playerdata: redundante al
+				// 100 % y presente en 80 de cada 116 respaldos
+				|| portable.endsWith( ".dat_old" )
+				// El registro de bloques del mod Ledger solo crece: al pasar de los 100 MiB
+				// de GitHub tumbaba la copia entera, aunque el mundo cupiera de sobra. Un
+				// mundo que ya lo tenia subido necesita esta linea: el exclude no lo tapa
+				|| fileName.equals( "ledger.sqlite" ) || fileName.startsWith( "ledger.sqlite-" )
 				|| portable.endsWith( ".tmp" );
 	}
 
