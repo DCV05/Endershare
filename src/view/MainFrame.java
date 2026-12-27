@@ -759,6 +759,12 @@ public final class MainFrame
 				openModsFolderFromDashboard();
 			}
 			@Override
+			public String rememberedVersion( Path world )
+			{
+				String repo = repoFullNameForPath( world.toString() );
+				return app.MinecraftLauncher.rememberedJoinVersion( repo == null ? world.toString() : repo );
+			}
+			@Override
 			public void openServerFolder()
 			{
 				openSelectedServerFolder();

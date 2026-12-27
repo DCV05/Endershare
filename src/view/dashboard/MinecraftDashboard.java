@@ -93,7 +93,7 @@ public final class MinecraftDashboard extends JPanel
 
 	public enum Page
 	{
-		SERVERS, OVERVIEW, BACKUPS, NETWORK, CONSOLE, SETTINGS, PREFERENCES;
+		SERVERS, OVERVIEW, MODS, BACKUPS, NETWORK, CONSOLE, SETTINGS, PREFERENCES;
 
 		public String title()
 		{
@@ -101,6 +101,7 @@ public final class MinecraftDashboard extends JPanel
 			{
 				case SERVERS -> tr( "Worlds" );
 				case OVERVIEW -> tr( "Overview" );
+				case MODS -> tr( "Mods" );
 				case BACKUPS -> tr( "Backup" );
 				case NETWORK -> tr( "Connection" );
 				case CONSOLE -> tr( "Console" );
@@ -115,6 +116,7 @@ public final class MinecraftDashboard extends JPanel
 			{
 				case SERVERS -> Icons.WORLDS;
 				case OVERVIEW -> Icons.OVERVIEW;
+				case MODS -> Icons.MODS;
 				case BACKUPS -> Icons.BACKUPS;
 				case NETWORK -> Icons.CONNECTION;
 				case CONSOLE -> Icons.CONSOLE;
@@ -356,6 +358,11 @@ public final class MinecraftDashboard extends JPanel
 		default void openModsFolder()
 		{
 		}
+		/** La version de Minecraft que esta persona eligio para un mundo, o null. */
+		default String rememberedVersion( java.nio.file.Path world )
+		{
+			return null;
+		}
 		default void openServerFolder()
 		{
 		}
@@ -391,7 +398,7 @@ public final class MinecraftDashboard extends JPanel
 	// ---- FASE 2 — Estado interno y componentes ------------------------------
 
 	/** Paginas del mundo abierto, en el orden del menu. */
-	private static final List<Page> SERVER_PAGES = List.of( Page.OVERVIEW, Page.BACKUPS, Page.NETWORK, Page.CONSOLE, Page.SETTINGS );
+	private static final List<Page> SERVER_PAGES = List.of( Page.OVERVIEW, Page.MODS, Page.BACKUPS, Page.NETWORK, Page.CONSOLE, Page.SETTINGS );
 	/** Columnas de la lista de mundos: nombre, tipo, quien lo tiene, estado, accion y «…». */
 	private static final double[] WORLD_COLUMNS = { -2.5, -2.2, -3.3, 124, 100, 32 };
 	private static final int[] AUTOSAVE_SECONDS = { 0, 5 * 60, 10 * 60, 30 * 60, 60 * 60, 2 * 60 * 60 };
@@ -401,6 +408,7 @@ public final class MinecraftDashboard extends JPanel
 
 	private final Actions actions;
 	private final List<Runnable> translations = new ArrayList<>();
+	private final ModsPage modsPage;
 	private final CardLayout pageLayout = new CardLayout();
 	private final JPanel pages = new JPanel( pageLayout );
 	private final Map<Page, NavItem> navigationButtons = new EnumMap<>( Page.class );
@@ -508,6 +516,8 @@ public final class MinecraftDashboard extends JPanel
 	public MinecraftDashboard( Actions actions )
 	{
 		this.actions = Objects.requireNonNull( actions, "actions" );
+		modsPage     = new ModsPage( actions::rememberedVersion, this::appendActivity,
+				( file, percent ) -> javax.swing.SwingUtilities.invokeLater( () -> showTransferProgress( tr( "Downloading the mod" ), "", percent, file != null ) ) );
 		setLayout( new BorderLayout() );
 		setBackground( APP_BACKGROUND );
 
@@ -525,6 +535,7 @@ public final class MinecraftDashboard extends JPanel
 	public void retranslate()
 	{
 		translations.forEach( Runnable::run );
+		modsPage.paint();
 		renderedServerEntries = null;
 		showLinkState();
 		setState( state );
@@ -648,6 +659,7 @@ public final class MinecraftDashboard extends JPanel
 		updateHeader();
 		updateOverview();
 		updateServers();
+		modsPage.follow( state.serverLoaded() ? java.nio.file.Path.of( state.serverPath() ) : null, worldIdle() );
 		updateBackups();
 		updatePeople();
 		updateNetwork();
@@ -666,6 +678,8 @@ public final class MinecraftDashboard extends JPanel
 		pageLayout.show( pages, page.name() );
 		navigationButtons.forEach( ( target, button ) -> button.setActive( target == page ) );
 		updateHeader();
+		if( page == Page.MODS )
+			modsPage.reload();
 		if( page == Page.CONSOLE )
 			commandInput.requestFocusInWindow();
 	}
@@ -812,6 +826,7 @@ public final class MinecraftDashboard extends JPanel
 		pages.setBackground( APP_BACKGROUND );
 		pages.add( wrapPage( buildServersPage() ), Page.SERVERS.name() );
 		pages.add( wrapPage( buildOverviewPage() ), Page.OVERVIEW.name() );
+		pages.add( wrapPage( page( modsPage ) ), Page.MODS.name() );
 		pages.add( wrapPage( buildBackupsPage() ), Page.BACKUPS.name() );
 		pages.add( wrapPage( buildNetworkPage() ), Page.NETWORK.name() );
 		pages.add( buildConsolePage(), Page.CONSOLE.name() );
@@ -1041,8 +1056,6 @@ public final class MinecraftDashboard extends JPanel
 		JPanel files = Ui.block( fixedLabel( () -> tr( "World files" ) ), null,
 				actionLine( () -> tr( "Folder" ), settingsPathValue,
 						fixedButton( () -> tr( "Open" ), ButtonKind.SECONDARY, actions::openServerFolder ) ),
-				actionLine( () -> tr( "Mods" ), fixedLabel( () -> tr( "The ones this world loads" ) ),
-						fixedButton( () -> tr( "Open" ), ButtonKind.SECONDARY, actions::openModsFolder ) ),
 				actionLine( () -> tr( "Operators" ), fixedLabel( () -> tr( "Who can use server commands" ) ),
 						fixedButton( () -> tr( "Change" ), ButtonKind.SECONDARY, actions::editOperators ) ),
 				actionLine( () -> tr( "Another world" ), fixedLabel( () -> tr( "Replaces this one, which is kept aside" ) ), importButton ) );
@@ -1981,9 +1994,9 @@ public final class MinecraftDashboard extends JPanel
 	}
 
 	/** Pagina que sigue siempre el ancho de la ventana y mide su alto con el, que es lo que piden los textos largos. */
-	private static final class DashboardPage extends JPanel implements Scrollable
+	static final class DashboardPage extends JPanel implements Scrollable
 	{
-		private DashboardPage()
+		DashboardPage()
 		{
 			super( new view.components.Layouts.Stack( Ui.GAP ) );
 		}
