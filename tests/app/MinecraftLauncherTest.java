@@ -162,4 +162,45 @@ class MinecraftLauncherTest
 		assertTrue( MinecraftLauncher.upsertProfile( profiles, "farmland", "1.19", null ) );
 		assertFalse( JSON.readTree( Files.readString( profiles ) ).path( "profiles" ).path( MinecraftLauncher.PROFILE_ID ).has( "gameDir" ) );
 	}
+
+	@Test
+	void aVersionIsNotAnotherOneThatStartsTheSame()
+	{
+		assertTrue( MinecraftLauncher.namesVersion( "fabric-loader-0.20.1-1.19", "1.19" ) );
+		assertTrue( MinecraftLauncher.namesVersion( "1.19-forge-41.1.0", "1.19" ) );
+		assertFalse( MinecraftLauncher.namesVersion( "fabric-loader-0.16.10-1.19.2", "1.19" ) );
+		assertFalse( MinecraftLauncher.namesVersion( "fabric-loader-0.1.19-1.21", "1.19" ) );
+	}
+
+	@Test
+	void theGameEntersByItselfOnlySinceTheVersionThatCan()
+	{
+		assertFalse( MinecraftLauncher.supportsQuickPlay( "1.19" ) );
+		assertFalse( MinecraftLauncher.supportsQuickPlay( "1.19.4" ) );
+		assertTrue( MinecraftLauncher.supportsQuickPlay( "1.20" ) );
+		assertTrue( MinecraftLauncher.supportsQuickPlay( "26.4.1" ) );
+		assertFalse( MinecraftLauncher.supportsQuickPlay( null ) );
+	}
+
+	@Test
+	void playsWithTheirOwnLastProfileThatFitsTheWorld() throws Exception
+	{
+		Path profiles = temporaryDirectory.resolve( "launcher_profiles.json" );
+		Files.writeString( profiles, """
+				{ "profiles": {
+					"viejo":    { "lastVersionId": "1.19", "lastUsed": "2026-12-01T10:00:00.000Z" },
+					"shaders":  { "lastVersionId": "fabric-loader-0.20.1-1.19", "lastUsed": "2026-12-26T10:00:00.000Z",
+					              "gameDir": "/juego/shaders", "javaArgs": "-Xmx8G" },
+					"otro":     { "lastVersionId": "26.4.1", "lastUsed": "2026-12-27T10:00:00.000Z" },
+					"p2pmss-world": { "lastVersionId": "1.19", "lastUsed": "2026-12-27T11:00:00.000Z" } } }
+				""" );
+		var profile = MinecraftLauncher.lastUsedProfile( profiles, java.util.List.of( "1.19", "fabric-loader-0.20.1-1.19" ) );
+		assertEquals( "fabric-loader-0.20.1-1.19", profile.versionId() );
+		assertEquals( Path.of( "/juego/shaders" ), profile.gameDirectory() );
+
+		assertTrue( MinecraftLauncher.upsertProfile( profiles, "farmland", profile.versionId(), profile.gameDirectory(), profile.javaArgs() ) );
+		String written = Files.readString( profiles );
+		assertTrue( written.contains( "/juego/shaders" ) && written.contains( "Endershare · farmland" ) );
+		assertEquals( null, MinecraftLauncher.lastUsedProfile( profiles, java.util.List.of( "1.21" ) ) );
+	}
 }

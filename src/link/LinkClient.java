@@ -160,8 +160,12 @@ public final class LinkClient implements WebSocket.Listener
 					}
 					listener.onPlayers( count == 0 ? tr( "Nobody" ) : line.toString() );
 				}
-				case "event" -> listener.onEvent( payload.path( "event" ).asText( "" )
-						+ (payload.hasNonNull( "who" ) ? ": " + payload.path( "who" ).asText() : "") );
+				case "event" ->
+				{
+					// Los avisos son codigos del mod: el que no tenga frase no se enseña
+					if( "server-stopping".equals( payload.path( "event" ).asText() ) )
+						listener.onEvent( tr( "The world is closing" ) );
+				}
 				default ->
 				{
 					// errores y tipos futuros: sin efecto en la UI

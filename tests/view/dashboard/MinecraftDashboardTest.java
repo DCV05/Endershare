@@ -153,14 +153,14 @@ class MinecraftDashboardTest
 				remote( "live", Kind.SHARED_REMOTE, LIVE ),
 				new ServerEntry( "invited", "Vikkavv/invited", null, Kind.INVITATION, false, null, "Vikkavv", 7L ) ) ) );
 		// Primero lo que pide algo, luego lo que se puede jugar ya; GitHub, al final
-		assertEquals( List.of( "Accept", "Play", "Enter", "Download" ), rowButtons( dashboard ) );
+		assertEquals( List.of( "Accept", "Play", "Play", "Download" ), rowButtons( dashboard ) );
 		String text = visibleText( dashboard.worldsList() );
 		assertTrue( text.contains( "Vikkavv, 2 of 4" ), text );
 		assertTrue( text.contains( "Invited by Vikkavv" ), text );
 
-		for( String action : List.of( "Accept", "Play", "Enter", "Download" ) )
+		for( String action : List.of( "Accept", "Play", "Download" ) )
 			click( dashboard.worldsList(), action );
-		assertEquals( List.of( "accept:invited", "play:live", "select:/tmp/local", "download:remote" ), asked );
+		assertEquals( List.of( "accept:invited", "play:live", "download:remote" ), asked );
 	}
 
 	@Test

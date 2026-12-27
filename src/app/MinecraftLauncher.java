@@ -26,6 +26,8 @@ public final class MinecraftLauncher
 	// ---- FASE 1 — Perfil en launcher_profiles.json -------------------------
 
 	static final String PROFILE_ID = "endershare-world";
+	/** El perfil de la aplicacion y el de cuando se llamaba P2PMSS: ninguno es del jugador. */
+	private static final java.util.Set<String> OWN_PROFILES = java.util.Set.of( PROFILE_ID, "p2pmss-world" );
 	/** Heap para un perfil con mods si el jugador no fijo ninguno. */
 	static final String MODDED_HEAP = "-Xmx6G";
 	private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
@@ -51,6 +53,13 @@ public final class MinecraftLauncher
 	 *            uno: un pack de mods con los 2 GB por defecto no arranca
 	 */
 	public static boolean upsertProfile( Path profilesFile, String worldName, String minecraftVersion, Path gameDirectory )
+	{
+		return upsertProfile( profilesFile, worldName, minecraftVersion, gameDirectory, null );
+	}
+
+	/** @param javaArgs los del perfil del que se copia, o null para dejar los que hubiera */
+	public static boolean upsertProfile( Path profilesFile, String worldName, String minecraftVersion, Path gameDirectory,
+			String javaArgs )
 	{
 		boolean result = false;
 		do
@@ -82,6 +91,8 @@ public final class MinecraftLauncher
 				profile.put( "lastUsed", Instant.now().toString() );
 				if( !profile.has( "created" ) )
 					profile.put( "created", Instant.now().toString() );
+				if( javaArgs != null && !javaArgs.isBlank() )
+					profile.put( "javaArgs", javaArgs );
 				if( gameDirectory == null )
 				{
 					profile.remove( "gameDir" );
@@ -89,9 +100,9 @@ public final class MinecraftLauncher
 				else
 				{
 					profile.put( "gameDir", gameDirectory.toString() );
-					String javaArgs = profile.path( "javaArgs" ).asText( "" );
-					if( !javaArgs.contains( "-Xmx" ) )
-						profile.put( "javaArgs", (MODDED_HEAP + " " + javaArgs).trim() );
+					String currentArgs = profile.path( "javaArgs" ).asText( "" );
+					if( !currentArgs.contains( "-Xmx" ) )
+						profile.put( "javaArgs", (MODDED_HEAP + " " + currentArgs).trim() );
 				}
 
 				Files.writeString( profilesFile, JSON_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString( rootObject ) );
@@ -155,7 +166,7 @@ public final class MinecraftLauncher
 				listing.filter( Files::isDirectory )
 						.map( directory -> directory.getFileName().toString() )
 						.filter( id -> !QUICK_PLAY_VERSION_ID.equals( id ) )
-						.filter( id -> id.contains( minecraftVersion ) || minecraftVersion.equals( inheritsFrom( versions.resolve( id ) ) ) )
+						.filter( id -> namesVersion( id, minecraftVersion ) || minecraftVersion.equals( inheritsFrom( versions.resolve( id ) ) ) )
 						.sorted()
 						.forEach( candidates::add );
 			}
@@ -165,6 +176,66 @@ public final class MinecraftLauncher
 			}
 		}
 		return new java.util.ArrayList<>( candidates );
+	}
+
+	/** El id lleva esa version y no otra que empieza igual: «1.19» no esta en «1.19.2» ni en «0.21.19». */
+	public static boolean namesVersion( String versionId, String minecraftVersion )
+	{
+		return java.util.regex.Pattern.compile( "(?<![0-9.])" + java.util.regex.Pattern.quote( minecraftVersion ) + "(?!\\.?[0-9])" )
+				.matcher( versionId ).find();
+	}
+
+	/** Entrar solo en un server al arrancar existe desde la 1.20; antes el juego ignora la orden. */
+	public static boolean supportsQuickPlay( String minecraftVersion )
+	{
+		boolean result = false;
+		java.util.regex.Matcher numbers = java.util.regex.Pattern.compile( "^(\\d+)\\.(\\d+)" ).matcher( minecraftVersion == null ? "" : minecraftVersion );
+		if( numbers.find() )
+		{
+			int major = Integer.parseInt( numbers.group( 1 ) );
+			result    = major > 1 || Integer.parseInt( numbers.group( 2 ) ) >= 20;
+		}
+		return result;
+	}
+
+	/** Un perfil que el jugador ya tiene en su launcher. */
+	public record PlayerProfile( String versionId, Path gameDirectory, String javaArgs )
+	{
+	}
+
+	/**
+	 * El perfil suyo que uso mas tarde de entre los que sirven para el mundo: es
+	 * el que lleva sus mods, sus shaders y su memoria. Null si no tiene ninguno.
+	 */
+	public static PlayerProfile lastUsedProfile( Path profilesFile, java.util.List<String> candidates )
+	{
+		PlayerProfile result = null;
+		String newest        = "";
+		if( profilesFile != null && Files.isRegularFile( profilesFile ) )
+		{
+			try
+			{
+				var profiles = JSON_MAPPER.readTree( Files.readString( profilesFile ) ).path( "profiles" ).fields();
+				while( profiles.hasNext() )
+				{
+					var profile   = profiles.next();
+					JsonNode data = profile.getValue();
+					String used   = data.path( "lastUsed" ).asText( "" );
+					if( OWN_PROFILES.contains( profile.getKey() ) || !candidates.contains( data.path( "lastVersionId" ).asText() )
+							|| used.compareTo( newest ) < 0 )
+						continue;
+					String directory = data.path( "gameDir" ).asText( "" );
+					newest           = used;
+					result           = new PlayerProfile( data.path( "lastVersionId" ).asText(), directory.isBlank() ? null : Path.of( directory ),
+							data.path( "javaArgs" ).asText( null ) );
+				}
+			}
+			catch( IOException | RuntimeException unreadable )
+			{
+				// Sin sus perfiles se le pregunta la version, como a quien no tiene ninguno
+			}
+		}
+		return result;
 	}
 
 	/** Version de la que hereda una instalada ({@code inheritsFrom} de su json), o null. */
@@ -285,6 +356,28 @@ public final class MinecraftLauncher
 
 	// ---- FASE 2 — Apertura del launcher ------------------------------------
 
+	/**
+	 * Un launcher ya abierto no vuelve a leer los perfiles, y al cerrarse escribe
+	 * encima los suyos: hay que cerrarlo antes de tocar el fichero.
+	 */
+	public static void closeRunningLauncher()
+	{
+		ProcessHandle.allProcesses()
+				.filter( process -> process.info().command().orElse( "" ).endsWith( "/Minecraft.app/Contents/MacOS/launcher" ) )
+				.forEach( launcher ->
+				{
+					launcher.destroy();
+					try
+					{
+						launcher.onExit().get( 10, java.util.concurrent.TimeUnit.SECONDS );
+					}
+					catch( Exception stillOpen )
+					{
+						// Si no se cierra se sigue: el server queda igualmente en su lista
+					}
+				} );
+	}
+
 	/** Abre el launcher oficial; devuelve false si no se encontro forma de abrirlo. */
 	public static boolean openLauncher()
 	{
@@ -294,6 +387,7 @@ public final class MinecraftLauncher
 		{
 			if( os.contains( "mac" ) )
 			{
+				closeRunningLauncher();
 				result = new ProcessBuilder( "open", "-a", "Minecraft" ).start().waitFor() == 0;
 			}
 			else if( os.contains( "win" ) )
