@@ -256,6 +256,10 @@ public final class GitBackupPreflight
 				// Copia que hace Minecraft de level.dat y playerdata: redundante al
 				// 100 % y presente en 80 de cada 116 respaldos
 				|| portable.endsWith( ".dat_old" )
+				// El registro de bloques del mod Ledger solo crece: al pasar de los 100 MiB
+				// de GitHub tumbaba la copia entera, aunque el mundo cupiera de sobra. Un
+				// mundo que ya lo tenia subido necesita esta linea: el exclude no lo tapa
+				|| fileName.equals( "ledger.sqlite" ) || fileName.startsWith( "ledger.sqlite-" )
 				|| portable.endsWith( ".tmp" );
 	}
 

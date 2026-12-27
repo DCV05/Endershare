@@ -235,6 +235,8 @@ class GitBackupPreflightTest
 		assertTrue( GitBackupPreflight.isRuntimeOnly( Path.of( "config", "bluemap", "plugin.conf" ) ) );
 		assertTrue( GitBackupPreflight.isRuntimeOnly( Path.of( "world", "level.dat_old" ) ) );
 		assertTrue( GitBackupPreflight.isRuntimeOnly( Path.of( "world", "playerdata", "abc.dat_old" ) ) );
+		assertTrue( GitBackupPreflight.isRuntimeOnly( Path.of( "world", "ledger.sqlite" ) ) );
+		assertTrue( GitBackupPreflight.isRuntimeOnly( Path.of( "world", "ledger.sqlite-wal" ) ) );
 		assertFalse( GitBackupPreflight.isRuntimeOnly( Path.of( "world", "level.dat" ) ) );
 		assertFalse( GitBackupPreflight.isRuntimeOnly( Path.of( "config", "otro-mod", "ajustes.conf" ) ) );
 	}
