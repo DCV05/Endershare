@@ -281,6 +281,7 @@ class WorldDivergenceRecoveryTest
 	{
 		hostWorld = worldFor( "host" );
 		writeWorld( hostWorld, "estado comun" );
+		openedBy( hostWorld, "host" );
 		backup( hostWorld );
 		guestWorld = joinFrom( "guest" );
 
@@ -309,6 +310,7 @@ class WorldDivergenceRecoveryTest
 	{
 		hostWorld = worldFor( "host" );
 		writeWorld( hostWorld, "estado comun" );
+		openedBy( hostWorld, "host" );
 		Files.writeString( hostWorld.resolve( "world/r.1.1.mca" ), "region que el host no toca" );
 		backup( hostWorld );
 		guestWorld = joinFrom( "guest" );
@@ -357,11 +359,11 @@ class WorldDivergenceRecoveryTest
 	{
 		hostWorld = worldFor( "host" );
 		writeWorld( hostWorld, "estado comun" );
-		Files.writeString( hostWorld.resolve( HostLock.LOCK_FILE_PATH ), "{\"host\":\"host\"}" );
+		openedBy( hostWorld, "host" );
 		backup( hostWorld );
 		guestWorld = joinFrom( "guest" );
 		writeWorld( guestWorld, "partida del relevo" );
-		Files.writeString( guestWorld.resolve( HostLock.LOCK_FILE_PATH ), "{\"host\":\"guest\"}" );
+		openedBy( guestWorld, "guest" );
 		commitEverything( guestWorld, "World backup 1/1 by guest" );
 		pushFrom( guestWorld );
 
@@ -377,12 +379,112 @@ class WorldDivergenceRecoveryTest
 		assertEquals( "partida sin red", fileInBranch( gitHub, mine, "world/r.0.0.mca" ) );
 	}
 
+	/**
+	 * Otro sube su ultima partida y suelta el mundo entre que aqui se compara y se
+	 * coge. El candado es nuestro, pero el mundo del disco es el viejo.
+	 */
+	@Test
+	void takingTheWorldDoesNotCoverTheGameThatEndedJustBefore() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		openedBy( hostWorld, null );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( guestWorld, "ultima sesion del invitado" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		openedBy( guestWorld, "host" );
+		commitEverything( guestWorld, "Endershare: host is hosting" );
+		pushFrom( guestWorld );
+
+		writeWorld( hostWorld, "partida sobre el mundo viejo" );
+		GitUtils.BackupPushResult backup = GitUtils.commitAndPush( hostWorld, false, true );
+
+		assertFalse( backup.success() );
+		assertEquals( "ultima sesion del invitado", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+		assertEquals( "partida sobre el mundo viejo", fileInBranch( gitHub, ownCopy(), "world/r.0.0.mca" ) );
+		// Y alinearse, que es lo que hace el arranque con el candado ya cogido, trae la buena
+		assertTrue( GitUtils.alignWithRemote( hostWorld ).ready() );
+		assertEquals( "ultima sesion del invitado", Files.readString( hostWorld.resolve( "world/r.0.0.mca" ) ) );
+	}
+
+	/** Quien ya solto el mundo no lo pisa al cerrar la aplicacion horas despues. */
+	@Test
+	void aWorldThatIsNobodysIsNotCovered() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		openedBy( hostWorld, null );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( guestWorld, "tres horas del invitado" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		pushFrom( guestWorld );
+
+		Files.writeString( hostWorld.resolve( "world/mod.toml" ), "opcion=2" );
+		assertFalse( GitUtils.commitAndPush( hostWorld, true, true ).success() );
+
+		assertEquals( "tres horas del invitado", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+		assertEquals( "opcion=2", fileInBranch( gitHub, ownCopy(), "world/mod.toml" ) );
+		assertTrue( GitUtils.nextAsideNotice().contains( ownCopy() ) );
+	}
+
+	/** El disco de una carpeta a medias mezcla dos partidas: ni siquiera el host la sube. */
+	@Test
+	void aFolderLeftHalfwayIsNeverCopiedAsIfItWereAWorld() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		openedBy( hostWorld, "host" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( guestWorld, "obra del invitado" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		pushFrom( guestWorld );
+		writeWorld( hostWorld, "partida del host" );
+		commitEverything( hostWorld, "World backup 1/1 by host" );
+		stopHalfwayThroughARebase( hostWorld );
+
+		GitUtils.BackupPushResult backup = GitUtils.commitAndPush( hostWorld, false, true );
+
+		assertFalse( backup.success() );
+		assertEquals( "obra del invitado", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+		GitUtils.AlignmentResult aligned = GitUtils.alignWithRemote( hostWorld );
+		assertTrue( aligned.ready(), aligned.message() );
+		assertEquals( "partida del host", fileInBranch( hostWorld, aligned.snapshotBranch() + "~1", "world/r.0.0.mca" ) );
+	}
+
+	/** Con HEAD bloqueado no se puede volver a la rama, y entonces no se borra lo unico que dice cual era. */
+	@Test
+	void aFolderThatCannotBeRepairedYetIsLeftAsItWas() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( hostWorld, "mundo confirmado" );
+		backup( hostWorld );
+		writeWorld( guestWorld, "obra sin subir" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		stopHalfwayThroughARebase( guestWorld );
+		Path lock = Files.createFile( guestWorld.resolve( ".git/HEAD.lock" ) );
+
+		assertFalse( GitUtils.alignWithRemote( guestWorld ).ready() );
+		assertTrue( Files.exists( guestWorld.resolve( ".git/rebase-merge/head-name" ) ) );
+
+		// Pasado un rato es un cerrojo abandonado, y se sigue
+		Files.setLastModifiedTime( lock, java.nio.file.attribute.FileTime.from( java.time.Instant.now().minusSeconds( 3600 ) ) );
+		assertTrue( GitUtils.alignWithRemote( guestWorld ).ready() );
+		assertEquals( "mundo confirmado", Files.readString( guestWorld.resolve( "world/r.0.0.mca" ) ) );
+	}
+
 	/** Si la copia ajena no se puede guardar aparte, tampoco se pasa por encima de ella. */
 	@Test
 	void theOtherCopyIsNotCoveredUntilItIsSafe() throws Exception
 	{
 		hostWorld = worldFor( "host" );
 		writeWorld( hostWorld, "estado comun" );
+		openedBy( hostWorld, "host" );
 		backup( hostWorld );
 		guestWorld = joinFrom( "guest" );
 		writeWorld( guestWorld, "obra del invitado" );
@@ -412,6 +514,7 @@ class WorldDivergenceRecoveryTest
 	{
 		hostWorld = worldFor( "host" );
 		writeWorld( hostWorld, "estado comun" );
+		openedBy( hostWorld, "host" );
 		backup( hostWorld );
 		guestWorld = joinFrom( "guest" );
 		writeWorld( hostWorld, "copia que no llego" );
@@ -444,12 +547,7 @@ class WorldDivergenceRecoveryTest
 		backup( hostWorld );
 		writeWorld( guestWorld, "obra sin subir" );
 		commitEverything( guestWorld, "World backup 1/1 by guest" );
-		try (Git git = Git.open( guestWorld.toFile() ))
-		{
-			git.fetch().call();
-			git.rebase().setUpstream( "refs/remotes/origin/master" ).call();
-			assertTrue( git.getRepository().getRepositoryState().isRebasing(), "la prueba necesita un rebase a medias" );
-		}
+		stopHalfwayThroughARebase( guestWorld );
 		Files.writeString( guestWorld.resolve( "world/level.dat" ), "lo ultimo del disco" );
 		Path lock = Files.createFile( guestWorld.resolve( ".git/index.lock" ) );
 		Files.setLastModifiedTime( lock, java.nio.file.attribute.FileTime.from( java.time.Instant.now().minusSeconds( 3600 ) ) );
@@ -557,6 +655,28 @@ class WorldDivergenceRecoveryTest
 			git.add().addFilepattern( "." ).setUpdate( true ).call();
 			git.commit().setMessage( message ).call();
 		}
+	}
+
+	/** Lo que GitHub sabe de quien tiene abierto el mundo; {@code null}, nadie. */
+	private static void openedBy( Path world, String nickname ) throws Exception
+	{
+		Files.writeString( world.resolve( HostLock.LOCK_FILE_PATH ), nickname == null ? "{\"host\":null}" : "{\"host\":\"" + nickname + "\"}" );
+	}
+
+	private static void stopHalfwayThroughARebase( Path world ) throws Exception
+	{
+		try (Git git = Git.open( world.toFile() ))
+		{
+			git.fetch().call();
+			git.rebase().setUpstream( "refs/remotes/origin/master" ).call();
+			assertTrue( git.getRepository().getRepositoryState().isRebasing(), "la prueba necesita un rebase a medias" );
+		}
+	}
+
+	/** La rama de GitHub donde ha quedado la copia de este ordenador. */
+	private String ownCopy() throws Exception
+	{
+		return branchNames( gitHub ).stream().filter( name -> name.startsWith( "other-copy-host-" ) ).findFirst().orElseThrow();
 	}
 
 	private void pushFrom( Path world ) throws Exception

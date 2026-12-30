@@ -1470,6 +1470,14 @@ public final class GitUtils
 		UsernamePasswordCredentialsProvider credentials = new UsernamePasswordCredentialsProvider( userdata.get( "nickname" ),
 				userdata.get( "token" ) );
 
+		// Una carpeta a medias tiene en el disco una mezcla de dos partidas: no es un
+		// mundo que copiar, tenga quien tenga el candado
+		if( hasInterruptedRebase( repoDirectory ) )
+		{
+			return new BackupPushResult( false, 0,
+					tr( "Endershare was closed while it was copying this world. Download the latest copy first; yours is kept aside." ) );
+		}
+
 		// Puerta ANTES de commitear nada: con historias ya divergentes, crear el
 		// commit es lo que hace irreversible el problema. Un commit local que
 		// GitHub no puede aceptar deja al peer fuera para siempre, porque un mundo
@@ -1644,6 +1652,13 @@ public final class GitUtils
 				String joined = joinWithoutTouchingTheWorld( git, credentials );
 				aside = joined == null ? aside : joined;
 			}
+			catch( NotOursException notOurs )
+			{
+				app.Log.event( "GIT_BACKUP", notOurs.getMessage() );
+				aside = notOurs.getMessage();
+				result = new PushCheckResult( false, notOurs.getMessage(), true, null );
+				break;
+			}
 			catch( Exception joinFailure )
 			{
 				app.Log.event( "GIT_BACKUP", "No se pudo unir lo que otra copia subio a GitHub", joinFailure );
@@ -1677,23 +1692,25 @@ public final class GitUtils
 		git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
 		ObjectId remote = repo.resolve( "refs/remotes/origin/" + repo.getBranch() );
 
-		// Aqui sin contestar un buen rato y otro lo ha abierto con permiso: ahora manda
-		// el. Ponerse encima seria hacerle lo mismo que esto evita
-		String host = hostNamedIn( repo, remote );
+		// Solo manda quien GitHub dice que lo tiene, y solo sobre lo que ha llegado
+		// DESPUES de cogerlo. Si es de otro, si no es de nadie o si habia una partida
+		// anterior que aqui falta, esta copia es la vieja: ponerla encima taparia la buena
 		String myNickname = TokenStore.getSavedUserData().get( "nickname" );
-		if( host != null && !host.equalsIgnoreCase( myNickname ) )
+		RevCommit taken = whereWeTookTheWorld( repo, remote, myNickname );
+		if( taken == null || lastForeignWorldCommit( repo, taken ) != null )
 		{
-			String mine = OTHER_COPY_PREFIX + branchSafe( myNickname ) + "-" + LocalDate.now();
-			keepInBranch( git, credentials, "HEAD", mine );
-			throw new IOException( tr( "{0} has this world open now, so this copy was not put on top of theirs. It is kept in {1}.", host, mine ) );
+			String host = hostNamedIn( repo, remote );
+			String mine = keepOwnCopyAside( git, credentials, myNickname );
+			throw new NotOursException( host == null || host.equalsIgnoreCase( myNickname )
+					? tr( "Someone has played since your last copy, so this one was not put on top. Yours is kept in {0}.", mine )
+					: tr( "{0} has this world open now, so this copy was not put on top of theirs. It is kept in {1}.", host, mine ) );
 		}
 
 		RevCommit theirs = lastForeignWorldCommit( repo, remote );
 		if( theirs != null )
 		{
 			String who = theirs.getAuthorIdent().getName();
-			String stamp = java.time.LocalDateTime.now().format( java.time.format.DateTimeFormatter.ofPattern( "yyyyMMdd-HHmmss" ) );
-			String branch = OTHER_COPY_PREFIX + branchSafe( who ) + "-" + stamp;
+			String branch = otherCopyBranch( who );
 			keepInBranch( git, credentials, theirs.name(), branch );
 			app.Log.event( "GIT_BACKUP", "La copia que " + who + " subio desde otro ordenador queda en " + branch );
 			result = tr( "{0} uploaded this world from another computer while you had it open. Yours has not changed; theirs is kept in {1}.", who, branch );
@@ -1736,6 +1753,61 @@ public final class GitUtils
 			throw new IOException( tr( "Git did not report a remote branch update." ) );
 	}
 
+	/** Nuestra copia no puede ir encima de lo que hay en GitHub: ya esta guardada aparte y se le dice a la persona. */
+	private static final class NotOursException extends IOException
+	{
+		NotOursException( String message )
+		{
+			super( message );
+		}
+	}
+
+	/**
+	 * El commit con el que cogimos el mundo: el mas antiguo de la racha en la que
+	 * GitHub lo tiene a nuestro nombre. {@code null} si ahora no es nuestro.
+	 */
+	private static RevCommit whereWeTookTheWorld( Repository repo, ObjectId remote, String myNickname ) throws IOException
+	{
+		RevCommit result = null;
+		try (RevWalk walk = new RevWalk( repo ))
+		{
+			RevCommit commit = walk.parseCommit( remote );
+			while( commit != null && myNickname.equalsIgnoreCase( hostNamedIn( repo, commit ) ) )
+			{
+				result = commit;
+				commit = commit.getParentCount() == 0 ? null : walk.parseCommit( commit.getParent( 0 ) );
+			}
+		}
+		return result;
+	}
+
+	// Una rama por sesion de la aplicacion: la partida sigue creciendo en ella
+	private static String ownCopyBranch;
+
+	private static String keepOwnCopyAside( Git git, UsernamePasswordCredentialsProvider credentials, String myNickname )
+			throws GitAPIException, IOException
+	{
+		if( ownCopyBranch == null )
+			ownCopyBranch = otherCopyBranch( myNickname );
+		try
+		{
+			keepInBranch( git, credentials, "HEAD", ownCopyBranch );
+		}
+		catch( IOException anotherHistory )
+		{
+			// Entre medias se bajo el mundo de GitHub: esta es otra partida y va en otra rama
+			ownCopyBranch = otherCopyBranch( myNickname );
+			keepInBranch( git, credentials, "HEAD", ownCopyBranch );
+		}
+		return ownCopyBranch;
+	}
+
+	private static String otherCopyBranch( String who )
+	{
+		return OTHER_COPY_PREFIX + who.replaceAll( "[^A-Za-z0-9]+", "-" ) + "-" + java.time.LocalDateTime.now()
+				.format( java.time.format.DateTimeFormatter.ofPattern( "yyyyMMdd-HHmmss-SSS" ) );
+	}
+
 	/** Quien tiene abierto el mundo segun el fichero de hosting de ese commit, o {@code null}. */
 	private static String hostNamedIn( Repository repo, ObjectId commit ) throws IOException
 	{
@@ -1752,11 +1824,6 @@ public final class GitUtils
 			// Un fichero que no se entiende no nombra a nadie
 		}
 		return result;
-	}
-
-	private static String branchSafe( String name )
-	{
-		return name.replaceAll( "[^A-Za-z0-9]+", "-" );
 	}
 
 	/** El ultimo commit de GitHub que no tenemos y que cambia algo mas que el fichero de hosting. */
@@ -2091,6 +2158,41 @@ public final class GitUtils
 
 	/** Un cerrojo de Git mas viejo que esto es de un proceso que murio con el puesto. */
 	private static final long ABANDONED_LOCK_MINUTES = 15;
+	private static final List<String> REBASE_FOLDERS = List.of( "rebase-merge", "rebase-apply" );
+
+	private static void removeAbandonedLocks( Repository repo ) throws IOException
+	{
+		java.time.Instant limit = java.time.Instant.now().minus( Duration.ofMinutes( ABANDONED_LOCK_MINUTES ) );
+		for( String name : List.of( "index.lock", "HEAD.lock" ) )
+		{
+			Path lock = repo.getDirectory().toPath().resolve( name );
+			if( Files.exists( lock ) && Files.getLastModifiedTime( lock ).toInstant().isBefore( limit ) )
+			{
+				Files.deleteIfExists( lock );
+				app.Log.event( "GIT_BACKUP", "Retirado un cerrojo abandonado: " + lock );
+			}
+		}
+	}
+
+	private static boolean hasInterruptedRebase( Path repoDirectory )
+	{
+		boolean result = false;
+		try (Git git = Git.open( repoDirectory.toFile() ))
+		{
+			result = isRebaseInterrupted( git.getRepository() );
+		}
+		catch( IOException notARepository )
+		{
+			// Sin repositorio no hay nada a medias; quien llama dira lo que falte
+		}
+		return result;
+	}
+
+	private static boolean isRebaseInterrupted( Repository repo )
+	{
+		Path gitDirectory = repo.getDirectory().toPath();
+		return REBASE_FOLDERS.stream().anyMatch( folder -> Files.exists( gitDirectory.resolve( folder ).resolve( "head-name" ) ) );
+	}
 
 	/**
 	 * Saca la carpeta de un rebase a medias, que es como la dejan las versiones
@@ -2099,31 +2201,30 @@ public final class GitUtils
 	 *
 	 * <p>Los ficheros del mundo no se tocan. HEAD vuelve a su rama, que conserva
 	 * los commits de esta maquina, y lo que haya en el disco queda como cambios
-	 * sin copiar: quien llama lo aparta en una rama antes de bajar nada.</p>
+	 * sin copiar. Esos ficheros son una mezcla de dos partidas: solo se llama
+	 * desde el rescate, que lo aparta todo en una rama, nunca desde una copia.</p>
 	 */
-	static void leaveInterruptedRebase( Git git ) throws IOException, GitAPIException
+	private static void leaveInterruptedRebase( Git git ) throws IOException, GitAPIException
 	{
 		Repository repo = git.getRepository();
-		Path gitDirectory = repo.getDirectory().toPath();
-		Path lock = gitDirectory.resolve( "index.lock" );
-		if( Files.exists( lock ) && Files.getLastModifiedTime( lock ).toInstant()
-				.isBefore( java.time.Instant.now().minus( Duration.ofMinutes( ABANDONED_LOCK_MINUTES ) ) ) )
+		for( String folder : REBASE_FOLDERS )
 		{
-			Files.deleteIfExists( lock );
-			app.Log.event( "GIT_BACKUP", "Retirado un index.lock abandonado en " + gitDirectory );
-		}
-		for( String folder : List.of( "rebase-merge", "rebase-apply" ) )
-		{
-			Path halfway = gitDirectory.resolve( folder );
+			Path halfway = repo.getDirectory().toPath().resolve( folder );
 			Path headName = halfway.resolve( "head-name" );
 			if( !Files.exists( headName ) )
 				continue;
 			String branch = Files.readString( headName ).trim();
 			if( branch.startsWith( "refs/heads/" ) )
+			{
 				repo.updateRef( "HEAD", false ).link( branch );
+				// La carpeta del rebase es la unica que sabe cual era la rama: no se borra
+				// hasta ver a HEAD de vuelta en ella
+				if( !branch.equals( repo.getFullBranch() ) )
+					throw new IOException( "HEAD did not go back to " + branch );
+			}
 			org.eclipse.jgit.util.FileUtils.delete( halfway.toFile(), org.eclipse.jgit.util.FileUtils.RECURSIVE );
 			git.reset().setMode( org.eclipse.jgit.api.ResetCommand.ResetType.MIXED ).call();
-			app.Log.event( "GIT_BACKUP", "Un rebase a medias en " + gitDirectory + " se ha dejado en " + branch );
+			app.Log.event( "GIT_BACKUP", "Un rebase a medias en " + repo.getDirectory() + " se ha dejado en " + branch );
 		}
 	}
 
@@ -2158,7 +2259,14 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
-				leaveInterruptedRebase( git );
+				removeAbandonedLocks( git.getRepository() );
+				// Con HEAD suelto no hay rama que comparar. Se dice lo que es: una copia
+				// que hay que apartar antes de seguir
+				if( isRebaseInterrupted( git.getRepository() ) )
+				{
+					result = SyncState.DIVERGED;
+					break;
+				}
 				git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
 
 				Repository repo = git.getRepository();
@@ -2380,7 +2488,6 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
-				leaveInterruptedRebase( git );
 				git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
 
 				Repository repo = git.getRepository();
@@ -2556,6 +2663,7 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
+				removeAbandonedLocks( git.getRepository() );
 				leaveInterruptedRebase( git );
 				git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
 

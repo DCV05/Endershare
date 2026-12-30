@@ -1870,6 +1870,13 @@ public final class MainFrame
 				{
 					return;
 				}
+				// Otra vez, ya con el mundo a nuestro nombre: entre la primera y ahora otro
+				// ha podido subir su ultima partida y soltarlo, y se jugaria sobre la vieja
+				if( activeHostLockRepo != null && !alignWithRemoteBeforeStart( serverOpenedDirectory.toPath() ) )
+				{
+					releaseAbandonedStart();
+					return;
+				}
 				setDashboardPhase( Phase.SYNCING, lazy( "Checking the copy on GitHub." ) );
 				syncState = GitUtils.hasRemoteOrigin( serverOpenedDirectory.toPath() ) ? "PUSHING" : "INITIALIZING";
 				// Con autoridad de host: el alineamiento de arriba ya paso y el lock
@@ -2360,6 +2367,12 @@ public final class MainFrame
 		return result;
 	}
 
+	private static boolean isWorldInOurName( Path server )
+	{
+		String repo = GitUtils.hasRemoteOrigin( server ) ? GitUtils.remoteRepoFullName( server ) : null;
+		return repo != null && HostLock.readStatus( repo ).mine();
+	}
+
 	/** Alta del repositorio privado en su propio hilo: crea el repo y hace el push inicial. */
 	private void startPrivateBackupThread( Path selectedServer, String serverName )
 	{
@@ -2368,7 +2381,7 @@ public final class MainFrame
 			// Si el mundo sigue a nuestro nombre, la copia que falto es la del ultimo
 			// host y manda; si no, primero hay que saber si alguien ha jugado despues
 			String repo = GitUtils.hasRemoteOrigin( selectedServer ) ? GitUtils.remoteRepoFullName( selectedServer ) : null;
-			boolean ours = repo != null && HostLock.readStatus( repo ).mine();
+			boolean ours = isWorldInOurName( selectedServer );
 			GitUtils.SyncState against = repo == null || ours ? GitUtils.SyncState.UP_TO_DATE : GitUtils.syncState( selectedServer );
 			if( against == GitUtils.SyncState.BEHIND || against == GitUtils.SyncState.DIVERGED )
 			{
@@ -2568,9 +2581,10 @@ public final class MainFrame
 				setDashboardPhase( Phase.SAVING, lazy( "Copying the world to GitHub before closing." ) );
 				if( TokenStore.sessionIsOpened() )
 				{
-					// El server de esta sesion acaba de parar: seguimos siendo el host
-					// y nuestro estado final manda sobre el remoto
-					backup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName(), true );
+					// Manda si el server de esta sesion acaba de parar o si el mundo sigue a
+					// nuestro nombre. Si no, otro ha podido jugar despues: se alinea primero
+					boolean ours = processToStop != null || isWorldInOurName( serverOpenedDirectory.toPath() );
+					backup = GitUtils.configurePrivateBackup( serverOpenedDirectory.toPath(), getServerName(), ours );
 				}
 				else
 				{
@@ -2594,7 +2608,9 @@ public final class MainFrame
 				syncState = "UP TO DATE";
 				forgetRepositoryCaches();
 				appendDashboardActivity( backup.message() );
-				tellAboutOtherCopies();
+				// La ventana se va a cerrar: en la lista de actividad no lo veria nadie
+				for( String notice = GitUtils.nextAsideNotice(); notice != null; notice = GitUtils.nextAsideNotice() )
+					Dialogs.info( tr( "There is another copy of this world" ), notice );
 			}
 
 			String lockRepo = activeHostLockRepo;
@@ -2814,6 +2830,7 @@ public final class MainFrame
 			message = backup.message();
 			syncState = copied ? "UP TO DATE" : "FAILED";
 			forgetRepositoryCaches();
+			tellAboutOtherCopies();
 		}
 		// Sin copia confirmada sigue a nuestro nombre: otro lo abriria sobre el viejo
 		if( copied && isGitHubSelected() && TokenStore.sessionIsOpened() && serverOpenedDirectory != null )

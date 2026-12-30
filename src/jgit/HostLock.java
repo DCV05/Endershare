@@ -216,8 +216,9 @@ public final class HostLock
 						// Una version vieja lo ha abierto entre la lectura y la escritura: se
 						// suelta lo nuestro, porque ella no va a enterarse
 						Status claimed = read( repoFullName, token, nickname );
-						writeLock( repoFullName, token, lockJson( null, null, HostDetails.empty(), claimed.wantsToPlay() ),
-								claimed.contentSha(), "Endershare: world is free to host" );
+						if( claimed.mine() )
+							writeLock( repoFullName, token, lockJson( null, null, HostDetails.empty(), claimed.wantsToPlay() ),
+									claimed.contentSha(), "Endershare: world is free to host" );
 						result = new AcquireResult( false, true, false, oldVersionMessage( faster ) );
 						break;
 					}

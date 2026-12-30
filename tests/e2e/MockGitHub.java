@@ -45,6 +45,9 @@ public final class MockGitHub implements AutoCloseable
 	/** Donde lo buscan las versiones viejas. Literal a proposito: su codigo ya no puede cambiar. */
 	private static final String OLD_LOCK_FILE = "contents/p2pmss/host-lock.json";
 
+	/** Para probar un GitHub que contesta a unas cosas y a otras no. */
+	public volatile boolean commitsAreDown;
+
 	private final Map<String, RepoState> repositories = new HashMap<>();
 	private final HttpServer server;
 
@@ -152,6 +155,10 @@ public final class MockGitHub implements AutoCloseable
 			else if( OLD_LOCK_FILE.equals( rest ) )
 			{
 				handleOldLock( exchange, method, repo );
+			}
+			else if( "commits".equals( rest ) && commitsAreDown )
+			{
+				respond( exchange, 503, "{}" );
 			}
 			else if( "commits".equals( rest ) && repo.oldLockContentBase64 != null )
 			{

@@ -109,8 +109,9 @@ final class OldVersionsLock
 		{
 			String url = repoUrl( repoFullName ) + "/commits?path=" + LOCK_FILE_PATH + "&sha=" + LOCK_BRANCH + "&per_page=1";
 			HttpResponse<String> response = send( GitUtils.authenticatedRequest( url, token ).GET().build() );
+			// No saber cuando se escribio no es «hace mucho»: seria abrirlo dos veces
 			if( response.statusCode() != 200 )
-				break;
+				throw new IllegalStateException( "Old host lock age failed: HTTP " + response.statusCode() );
 			String written = GitUtils.JSON_MAPPER.readTree( response.body() )
 					.path( 0 ).path( "commit" ).path( "committer" ).path( "date" ).asText( null );
 			if( written == null )

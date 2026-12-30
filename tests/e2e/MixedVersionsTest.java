@@ -76,6 +76,18 @@ class MixedVersionsTest
 		assertNull( github.currentLease( WORLD ), "no se deja un aviso de algo que no se ha abierto" );
 	}
 
+	/** No saber desde cuando lo tiene no es saber que ya no esta. */
+	@Test
+	void anOldNoticeWhoseAgeCannotBeReadIsNotTakenAsFree() throws Exception
+	{
+		github.oldVersionOpens( WORLD, "victor", Duration.ofMinutes( 2 ) );
+		github.commitsAreDown = true;
+
+		assertFalse( HostLock.acquire( WORLD ).acquired() );
+		assertEquals( "victor", github.seenByOldVersions( WORLD ).path( "host_nickname" ).asText() );
+		github.commitsAreDown = false;
+	}
+
 	@Test
 	void whoeverOpensLeavesTheNoticeWhereOldVersionsLookAndTakesItAway() throws Exception
 	{

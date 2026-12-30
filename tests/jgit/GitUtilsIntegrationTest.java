@@ -177,12 +177,12 @@ class GitUtilsIntegrationTest
 
 		assertTrue( TokenStore.saveUserData( "guest", "guest@example.test", "guest-local-token" ) );
 		assertTrue( GitUtils.setLocalIdentity( hostB ) );
+		// Antes de hospedar se baja lo ultimo, y desde ahi su copia entra
+		assertTrue( GitUtils.pull( hostB ) );
 		Files.writeString( hostB.resolve( "host-b.txt" ), "pending local commit\n" );
 		MainFrame.serverOpenedDirectory = hostB.toFile();
-		// El remoto va por delante (hostA ya subio world-v4) y este es el host activo:
-		// su copia entra y su disco no cambia, porque lo tiene abierto un servidor
 		assertTrue( GitUtils.autoCommitAndPush( false ) );
-		assertEquals( "world-v3\n", Files.readString( hostB.resolve( "world.txt" ) ) );
+		assertEquals( "world-v4\n", Files.readString( hostB.resolve( "world.txt" ) ) );
 
 		Path verifier = temporaryDirectory.resolve( "verifier" );
 		try (Git git = Git.cloneRepository().setURI( remote.toUri().toString() ).setDirectory( verifier.toFile() ).call())
@@ -194,7 +194,7 @@ class GitUtilsIntegrationTest
 			assertTrue( authors.contains( "guest" ) );
 		}
 		assertTrue( Files.exists( verifier.resolve( "host-b.txt" ) ) );
-		assertEquals( "world-v3\n", Files.readString( verifier.resolve( "world.txt" ) ) );
+		assertEquals( "world-v4\n", Files.readString( verifier.resolve( "world.txt" ) ) );
 		assertEquals( "level-v1\n", Files.readString( verifier.resolve( "world/level.dat" ) ) );
 		assertEquals( "region-v1\n", Files.readString( verifier.resolve( "world/region/r.0.0.mca" ) ) );
 	}
