@@ -17,6 +17,7 @@ import static view.dashboard.DashboardTheme.TITLE;
 import static view.dashboard.DashboardTheme.WARN;
 
 import app.UiSettings;
+import jgit.WorldCopies;
 
 import view.components.Dialogs;
 import view.components.FormWindow;
@@ -188,8 +189,19 @@ public final class MinecraftDashboard extends JPanel
 	 *
 	 * @param online -1 si el host no contesta con su aforo
 	 */
-	public record World( boolean live, boolean mine, String host, int online, int max, String version, String address )
+	public record World( boolean live, boolean mine, String host, int online, int max, String version, String address, boolean known )
 	{
+		public World( boolean live, boolean mine, String host, int online, int max, String version, String address )
+		{
+			this( live, mine, host, online, max, version, address, true );
+		}
+
+		/** GitHub no contesta: no se sabe si lo tiene alguien, y eso no es «libre». */
+		public static World unknown()
+		{
+			return new World( false, false, null, -1, -1, null, null, false );
+		}
+
 		public static World free()
 		{
 			return new World( false, false, null, -1, -1, null, null );
@@ -310,6 +322,16 @@ public final class MinecraftDashboard extends JPanel
 	public interface Actions
 	{
 		default void createServer()
+		{
+		}
+		default void copyNow()
+		{
+		}
+		/** Pide a GitHub las copias del mundo abierto; llegan con {@link #showCopies}. */
+		default void findCopies()
+		{
+		}
+		default void goBackTo( WorldCopies.Copy copy )
 		{
 		}
 		default void openServer()
@@ -434,6 +456,8 @@ public final class MinecraftDashboard extends JPanel
 	private JPanel worldsActions;
 	private JPanel serverActions;
 	private JPanel errorBanner;
+	private final HealthBanner healthBanner = new HealthBanner( this::remedy );
+	private app.WorldHealth health = app.WorldHealth.current();
 	private final JTextArea errorText = Ui.paragraph( "", TEXT );
 	private final UiButton errorRetry = new UiButton( "", ButtonKind.SECONDARY );
 
@@ -447,12 +471,24 @@ public final class MinecraftDashboard extends JPanel
 	private final JTextArea connectedPlayersArea = Ui.paragraph( "", TEXT );
 	private final JTextArea activityArea = Ui.paragraph( "", TEXT_MUTED );
 	private boolean hasActivity;
+	private boolean activityIsEmpty = true;
+	private static final java.util.regex.Pattern TIMED_LINE = java.util.regex.Pattern.compile( "(\\d{2}:\\d{2})  (.*)" );
+	private String repeatedActivity;
+	private String repeatedSince;
+	private int activityRepeats;
 
 	// Copia
 	private final JLabel backupAccount = Ui.text( "" );
 	private final JLabel backupRepository = Ui.text( "" );
 	private final JLabel backupState = Ui.text( "" );
 	private final JLabel backupLast = Ui.text( "" );
+	private final JLabel backupNext = Ui.text( "" );
+	private final JLabel updatesState = Ui.text( "" );
+	private JPanel backupNextRow;
+	private final JPanel copiesList = Ui.stack( 0 );
+	private List<WorldCopies.Copy> copies;
+	private String copiesProblem = "";
+	private List<Object> renderedCopies = List.of();
 	private final JTextArea backupNote = Ui.paragraph( "", TEXT_MUTED );
 	private final UiButton backupAction = new UiButton( "", ButtonKind.SECONDARY );
 	private final UiButton inviteButton = new UiButton( "", ButtonKind.SECONDARY );
@@ -660,7 +696,7 @@ public final class MinecraftDashboard extends JPanel
 		updateOverview();
 		updateServers();
 		modsPage.follow( state.serverLoaded() ? java.nio.file.Path.of( state.serverPath() ) : null, worldIdle() );
-		updateBackups();
+		updateHealth();
 		updatePeople();
 		updateNetwork();
 		int hidden = app.HiddenWorlds.all().size();
@@ -678,6 +714,9 @@ public final class MinecraftDashboard extends JPanel
 		pageLayout.show( pages, page.name() );
 		navigationButtons.forEach( ( target, button ) -> button.setActive( target == page ) );
 		updateHeader();
+		updateHealth();
+		if( page == Page.BACKUPS )
+			actions.findCopies();
 		if( page == Page.MODS )
 			modsPage.reload();
 		if( page == Page.CONSOLE )
@@ -704,12 +743,27 @@ public final class MinecraftDashboard extends JPanel
 	{
 		if( message == null || message.isBlank() )
 			return;
-		String next = hasActivity ? activityArea.getText() + "\n" + message : message;
 		hasActivity = true;
-		String[] lines = next.split( "\\R" );
-		if( lines.length > ACTIVITY_LINES )
-			next = String.join( "\n", java.util.Arrays.copyOfRange( lines, lines.length - ACTIVITY_LINES, lines.length ) );
-		activityArea.setText( next );
+		List<String> lines = new ArrayList<>( List.of( activityArea.getText().split( "\\R" ) ) );
+		if( activityIsEmpty )
+			lines.clear();
+		activityIsEmpty = false;
+		java.util.regex.Matcher now = TIMED_LINE.matcher( message );
+		// Una copia cada diez minutos llenaba la lista de renglones iguales y empujaba
+		// fuera lo que de verdad habia pasado
+		if( now.matches() && now.group( 2 ).equals( repeatedActivity ) && !lines.isEmpty() )
+		{
+			activityRepeats++;
+			lines.set( lines.size() - 1, now.group( 1 ) + "  " + tr( "{0}, {1} times since {2}", repeatedActivity, activityRepeats, repeatedSince ) );
+		}
+		else
+		{
+			lines.add( message );
+			repeatedActivity = now.matches() ? now.group( 2 ) : null;
+			repeatedSince    = now.matches() ? now.group( 1 ) : null;
+			activityRepeats  = 1;
+		}
+		activityArea.setText( String.join( "\n", lines.subList( Math.max( 0, lines.size() - ACTIVITY_LINES ), lines.size() ) ) );
 		revalidate();
 	}
 
@@ -854,7 +908,7 @@ public final class MinecraftDashboard extends JPanel
 				fixedButton( () -> tr( "New world" ), ButtonKind.PRIMARY, actions::createServer ),
 				Ui.menu( tr( "More actions" ), menu -> menu.add( Ui.item( tr( "Check again now" ), actions::refreshNetwork ) ) ) );
 		playAction.addActionListener( event -> openedEntry().ifPresent( actions::playWorld ) );
-		bind( () -> playAction.setText( tr( "Play" ) ) );
+		bind( () -> playAction.setText( state.phase() == Phase.REMOTE_HOST ? tr( "Go in" ) : tr( "Play" ) ) );
 		serverActions = Ui.trailing( playAction, primaryAction, Ui.menu( tr( "More actions" ), this::fillServerMenu ) );
 
 		JPanel heading = Ui.columns( 14, new double[]{ 0, -1, 0, 0 }, pageTitle, phaseMark, worldsActions, serverActions );
@@ -866,7 +920,7 @@ public final class MinecraftDashboard extends JPanel
 		errorBanner.setBorder( BorderFactory.createCompoundBorder( BorderFactory.createMatteBorder( 0, 2, 0, 0, STOP ),
 				BorderFactory.createEmptyBorder( 10, 14, 10, 10 ) ) );
 
-		JPanel header = Ui.stack( 6, breadcrumb, heading, pageNote, errorBanner );
+		JPanel header = Ui.stack( 6, breadcrumb, heading, pageNote, errorBanner, healthBanner );
 		header.setBorder( BorderFactory.createEmptyBorder( 24, Ui.PAGE_PAD, 18, Ui.PAGE_PAD ) );
 		return header;
 	}
@@ -941,9 +995,10 @@ public final class MinecraftDashboard extends JPanel
 
 	private JPanel buildBackupsPage()
 	{
+		backupNextRow = Ui.row( fixedLabel( () -> tr( "Next copy" ) ), backupNext );
 		JPanel copy = Ui.block( fixedLabel( () -> tr( "Copy on GitHub" ) ), backupAction,
 				Ui.row( fixedLabel( () -> tr( "State" ) ), backupState ),
-				Ui.row( fixedLabel( () -> tr( "Last copy" ) ), backupLast ),
+				Ui.row( fixedLabel( () -> tr( "Last copy" ) ), backupLast ), backupNextRow,
 				Ui.row( fixedLabel( () -> tr( "Account" ) ), backupAccount ),
 				Ui.row( fixedLabel( () -> tr( "Repository" ) ), backupRepository ),
 				Ui.padded( backupNote ) );
@@ -952,7 +1007,50 @@ public final class MinecraftDashboard extends JPanel
 		bind( () -> inviteButton.setText( tr( "Invite" ) ) );
 		bind( this::updatePeople );
 		JPanel shared = Ui.block( fixedLabel( () -> tr( "Who can open it" ) ), inviteButton, Ui.padded( peopleNote ) );
-		return page( copy, shared );
+		JPanel earlier = Ui.block( fixedLabel( () -> tr( "Earlier copies" ) ), null, copiesList );
+		return page( copy, shared, earlier );
+	}
+
+	/** @param problem por que no hay lista, o vacio */
+	public void showCopies( List<WorldCopies.Copy> found, String problem )
+	{
+		// La mas nueva es el mundo de ahora: volver a ella no cambiaria nada
+		copies        = found == null || found.isEmpty() ? found : List.copyOf( found.subList( 1, found.size() ) );
+		copiesProblem = problem;
+		updateCopies();
+	}
+
+	/** Una copia por renglon y volver a ella; con el mundo en marcha se ven, pero no se tocan. */
+	private void updateCopies()
+	{
+		List<Object> next = java.util.Arrays.asList( copies, copiesProblem, worldIdle(), UiSettings.language() );
+		if( next.equals( renderedCopies ) )
+			return;
+		renderedCopies = next;
+		copiesList.removeAll();
+		if( copies == null || copies.isEmpty() )
+			copiesList.add( Ui.padded( Ui.paragraph( !copiesProblem.isBlank() ? copiesProblem
+					: copies == null ? tr( "Asking GitHub." ) : tr( "There are none yet." ), TEXT_MUTED ) ) );
+		else
+		{
+			if( !worldIdle() )
+			{
+				JPanel hint = Ui.padded( Ui.paragraph( tr( "To go back to one of these, stop the world first." ), TEXT_MUTED ) );
+				hint.setBorder( BorderFactory.createCompoundBorder( Ui.bottomLine(), hint.getBorder() ) );
+				copiesList.add( hint );
+			}
+			copies.forEach( copy -> copiesList.add( copyRow( copy ) ) );
+		}
+		copiesList.revalidate();
+		copiesList.repaint();
+	}
+
+	private JPanel copyRow( WorldCopies.Copy copy )
+	{
+		Component back = worldIdle() ? Ui.button( tr( "Go back" ), ButtonKind.SECONDARY, () -> actions.goBackTo( copy ) ) : Ui.stack( 0 );
+		JPanel row = Ui.columns( 16, new double[]{ 190, -1, 0 }, Ui.text( When.exactly( copy.at() ) ), Ui.dim( copy.who() ), back );
+		row.setBorder( BorderFactory.createCompoundBorder( Ui.bottomLine(), BorderFactory.createEmptyBorder( 8, 16, 7, 12 ) ) );
+		return row;
 	}
 
 	/** Quien puede abrir el mundo segun GitHub; con uno solo sigue la explicacion de para que sirve invitar. */
@@ -1115,7 +1213,9 @@ public final class MinecraftDashboard extends JPanel
 			confirmCopied( report, () -> tr( "Copy report" ) );
 		} );
 		JPanel about = Ui.block( new JLabel( "Endershare" ), report,
-				Ui.row( fixedLabel( () -> tr( "Version" ) ), Ui.text( app.UpdateChecker.currentVersion() ) ) );
+				Ui.row( fixedLabel( () -> tr( "Version" ) ), Ui.text( app.UpdateChecker.currentVersion() ) ),
+				Ui.row( fixedLabel( () -> tr( "New versions" ) ), updatesState ) );
+		bind( this::updateNewVersions );
 		return page( look, account, about );
 	}
 
@@ -1208,6 +1308,8 @@ public final class MinecraftDashboard extends JPanel
 	{
 		if( !state.githubAuthenticated() )
 			actions.signIntoGitHub();
+		else if( state.phase() == Phase.ONLINE && state.repositoryLinked() )
+			actions.copyNow();
 		else if( !state.repositoryLinked() || state.backupFailed() )
 			actions.createRepository();
 		else
@@ -1312,7 +1414,13 @@ public final class MinecraftDashboard extends JPanel
 	/** Un Timer de Swing ya dispara en el hilo de la interfaz: puede tocar la etiqueta directamente. */
 	private void configureUptimeClock()
 	{
-		Timer timer = new Timer( 10_000, event -> updateUptime() );
+		Timer timer = new Timer( 10_000, event ->
+		{
+			updateUptime();
+			updateNewVersions();
+			// Los avisos dicen cuanto hace y cuanto falta: envejecen aunque no pase nada
+			updateHealth();
+		} );
 		timer.setRepeats( true );
 		timer.start();
 	}
@@ -1421,7 +1529,7 @@ public final class MinecraftDashboard extends JPanel
 		playersFigure.show( tr( "Players" ), active ? tr( "{0} of {1}", state.onlinePlayers(), state.maxPlayers() ) : "—", "", null );
 		updateUptime();
 		ramFigure.show( tr( "Memory" ), state.ram(), "", null );
-		backupFigure.show( tr( "Copy on GitHub" ), syncWord(), state.lastSync() == null ? "" : When.at( state.lastSync() ), syncStatus() );
+		showCopyFigure();
 
 		boolean hasAddress = active && !state.joinAddress().isBlank();
 		overviewAddress.setFont( hasAddress ? DashboardTheme.mono( TITLE ) : DashboardTheme.font( Font.PLAIN, BODY ) );
@@ -1456,16 +1564,96 @@ public final class MinecraftDashboard extends JPanel
 		connectedPlayersArea.setForeground( state.connectedPlayers().isEmpty() ? TEXT_MUTED : TEXT );
 	}
 
+	private void showCopyFigure()
+	{
+		String when = state.lastSync() == null ? "" : When.at( state.lastSync() );
+		backupFigure.show( tr( "Copy on GitHub" ), copyWord(), copiesFailing() && !when.isEmpty() ? When.since( state.lastSync() ) : when, copyStatus() );
+	}
+
+	/** Con el mundo en marcha mandan las copias que se hacen mientras se juega, no como quedo la de arrancar. */
+	private boolean copiesFailing()
+	{
+		return state.phase() == Phase.ONLINE && health.copies().failing();
+	}
+
+	private String copyWord()
+	{
+		return copiesFailing() ? tr( "Not copied" ) : syncWord();
+	}
+
+	private Status copyStatus()
+	{
+		if( !copiesFailing() )
+			return syncStatus();
+		return health.lines().stream().filter( line -> line.kind() == app.WorldHealth.Kind.COPY )
+				.map( line -> HealthBanner.status( line.severity() ) ).findFirst().orElse( Status.WARN );
+	}
+
+	/** Sigue los avisos de un mundo; las pruebas le dan los suyos. */
+	public void follow( app.WorldHealth health )
+	{
+		this.health = health;
+		updateHealth();
+	}
+
+	public void updateHealth()
+	{
+		boolean serverPage = SERVER_PAGES.contains( activePage );
+		healthBanner.show( serverPage ? health.lines() : List.of() );
+		showCopyFigure();
+		updateBackups();
+	}
+
+	private void remedy( app.WorldHealth.Line line )
+	{
+		switch( line.remedy() )
+		{
+			case RETRY_COPY -> actions.copyNow();
+			case SIGN_IN -> actions.signIntoGitHub();
+			case STOP_WORLD -> actions.toggleServer();
+			case COPY_REPORT ->
+			{
+				copyToClipboard( diagnosticsReport() );
+				health.settle( line.kind() );
+			}
+			case UNDERSTOOD -> health.settle( line.kind() );
+		}
+	}
+
+	/** Que no haya aviso de version nueva puede ser que no la hay o que no se ha podido mirar: se dice cual. */
+	private void updateNewVersions()
+	{
+		Instant answered = app.UpdateChecker.lastAnswer();
+		if( app.UpdateChecker.isBlind() )
+			Ui.mark( updatesState, Status.WARN, answered == null ? tr( "GitHub has not answered yet" )
+					: tr( "Not checked since {0}", When.at( answered ) ) );
+		else
+			Ui.mark( updatesState, Status.NONE, answered == null ? tr( "Checking" ) : tr( "You have the latest. Checked {0}", When.at( answered ) ) );
+	}
+
 	private void updateBackups()
 	{
-		Ui.mark( backupState, syncStatus(), syncWord() );
+		Ui.mark( backupState, copyStatus(), copyWord() );
 		backupLast.setText( When.at( state.lastSync() ) );
+		boolean online = state.phase() == Phase.ONLINE;
+		Instant next   = health.copies().next();
+		// Con la copia fallando, el boton de volver a intentarlo esta en el aviso de arriba
+		backupAction.setVisible( !state.githubAuthenticated() || !copiesFailing() );
+		updateCopies();
+		backupNextRow.setVisible( online && state.repositoryLinked() );
+		backupNext.setText( next == null ? tr( "When you stop" ) : When.at( next ) );
 		backupAccount.setText( state.githubAuthenticated() ? state.githubAccount() : tr( "Not signed in" ) );
 		backupRepository.setText( state.repositoryLinked() ? state.repository() : "—" );
 		if( !state.githubAuthenticated() )
 		{
 			backupAction.setText( tr( "Sign in" ) );
 			backupNote.setText( tr( "Sign in to GitHub to keep a private copy of this world." ) );
+		}
+		else if( online && state.repositoryLinked() )
+		{
+			backupAction.setText( tr( "Copy now" ) );
+			backupNote.setText( next == null ? tr( "It is copied when you stop. To copy while you play, change it in Settings." )
+					: tr( "It is copied while you play and again when you stop." ) );
 		}
 		else if( state.backupFailed() )
 		{
@@ -1576,7 +1764,9 @@ public final class MinecraftDashboard extends JPanel
 		primaryAction.setEnabled( state.serverLoaded() && !busy && state.phase() != Phase.REMOTE_HOST );
 		scanButton.setEnabled( !busy );
 		commandInput.setEnabled( state.phase() == Phase.ONLINE );
-		backupAction.setEnabled( !state.githubAuthenticated() || idle );
+		backupAction.setEnabled( !state.githubAuthenticated() || idle || state.phase() == Phase.ONLINE && state.repositoryLinked() );
+		// Con el mundo en otro ordenador no se arranca nada: se entra en el suyo
+		playAction.setText( state.phase() == Phase.REMOTE_HOST ? tr( "Go in" ) : tr( "Play" ) );
 		inviteButton.setVisible( state.githubAuthenticated() && state.repositoryLinked() );
 		importButton.setEnabled( idle );
 		settingsFields().forEach( field -> field.setEnabled( idle ) );
@@ -1736,6 +1926,8 @@ public final class MinecraftDashboard extends JPanel
 			Ui.mark( mark, Status.WARN, tr( "To accept" ) );
 		else if( entry.kind() == Kind.BROKEN )
 			Ui.mark( mark, Status.WARN, tr( "Cannot start" ) );
+		else if( entry.world() != null && !entry.world().known() )
+			Ui.mark( mark, Status.WARN, tr( "No connection" ) );
 		else if( entry.world() != null )
 			Ui.mark( mark, entry.world().live() ? Status.OK : Status.NONE, entry.world().live() ? tr( "Open now" ) : tr( "Free" ) );
 		else
@@ -1840,6 +2032,9 @@ public final class MinecraftDashboard extends JPanel
 				.append( " · Repo: " ).append( state.repository() ).append( '\n' );
 		if( !state.errorMessage().isBlank() )
 			report.append( "Error: " ).append( state.errorMessage() ).append( '\n' );
+		health.lines().forEach( line -> report.append( line.severity() ).append( ' ' ).append( line.kind() ).append( ": " )
+				.append( line.what() ).append( '\n' ) );
+		app.Log.recentEvents( 25 ).forEach( line -> report.append( line ).append( '\n' ) );
 		if( hasActivity )
 			report.append( "--- recent activity ---\n" ).append( activityArea.getText() ).append( '\n' );
 		return report.toString();

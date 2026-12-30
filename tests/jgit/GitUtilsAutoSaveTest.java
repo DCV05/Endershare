@@ -73,6 +73,9 @@ class GitUtilsAutoSaveTest
 	{
 		System.setProperty( "endershare.dataDirectory", temporaryDirectory.resolve( "data" ).toString() );
 		assertTrue( TokenStore.saveUserData( "hoster", "hoster@example.test", "test-token" ) );
+		app.Notifier.setBackendForTests( ( title, message ) ->
+		{
+		} );
 		capturedCommands = new StringWriter();
 		originalTimeout = GitUtils.saveConfirmationTimeoutSeconds;
 		MainFrame.serverProcess = new FakeServerProcess();
@@ -85,6 +88,7 @@ class GitUtilsAutoSaveTest
 	{
 		GitUtils.saveConfirmationTimeoutSeconds = originalTimeout;
 		GitUtils.serverAutoSaveIsActive = false;
+		app.Notifier.setBackendForTests( null );
 		MainFrame.serverProcess = null;
 		MainFrame.serverWriter = null;
 		MainFrame.serverOpenedDirectory = null;
@@ -131,6 +135,107 @@ class GitUtilsAutoSaveTest
 				"Saving must be re-enabled even when the flush confirmation times out: " + commands );
 		// Sin confirmacion no hay commit: no se anuncia el backup a los jugadores
 		assertFalse( commands.contains( "/say" ) );
+	}
+
+	/** El 30-dic-2026 una copia fallo y la pantalla siguio en «Al dia». */
+	@Test
+	void aCopyThatDoesNotGoThroughIsTold()
+	{
+		app.WorldHealth.current().worldOpened();
+		GitUtils.saveConfirmationTimeoutSeconds = 1;
+		assertFalse( GitUtils.performLiveSave() );
+
+		assertTrue( app.WorldHealth.current().copies().failing() );
+		assertTrue( app.WorldHealth.current().lines().get( 0 ).what().contains( app.Failure.MINECRAFT_SILENT.what() ) );
+		app.WorldHealth.current().worldOpened();
+	}
+
+	/** Un error que no es Exception mataba el hilo de las copias y nadie se enteraba. */
+	@Test
+	void nothingThatFailsStopsTheFollowingCopies() throws Exception
+	{
+		int before = GitUtils.autoSaveSecondsInterval;
+		GitUtils.autoSaveSecondsInterval = 1;
+		GitUtils.saveConfirmationTimeoutSeconds = 1;
+		MainFrame.serverIsOn = true;
+		// Una consola que revienta en cada orden, con un Error
+		int[] attempts = new int[1];
+		MainFrame.serverWriter = new BufferedWriter( new StringWriter() )
+		{
+			@Override
+			public void write( String text )
+			{
+				attempts[0]++;
+				throw new StackOverflowError( "de prueba" );
+			}
+		};
+		try
+		{
+			GitUtils.activeAutoSave();
+			for( int tries = 0; tries < 80 && attempts[0] < 4; tries++ )
+				Thread.sleep( 100 );
+			assertTrue( attempts[0] >= 4, "tras el primer fallo tiene que volver a intentarlo: " + attempts[0] );
+			assertTrue( GitUtils.serverAutoSaveIsActive );
+			assertTrue( app.WorldHealth.current().copies().failing() );
+			assertTrue( app.WorldHealth.current().copies().next() != null );
+		}
+		finally
+		{
+			GitUtils.stopAutoSaveAndWait();
+			GitUtils.autoSaveSecondsInterval = before;
+			MainFrame.serverIsOn = false;
+			app.WorldHealth.current().worldOpened();
+		}
+		assertFalse( GitUtils.serverAutoSaveIsActive );
+	}
+
+	@Test
+	void copyNowDoesNotWaitForItsTurn() throws Exception
+	{
+		int before = GitUtils.autoSaveSecondsInterval;
+		GitUtils.autoSaveSecondsInterval = 3600;
+		GitUtils.saveConfirmationTimeoutSeconds = 1;
+		MainFrame.serverIsOn = true;
+		try
+		{
+			GitUtils.activeAutoSave();
+			Thread.sleep( 300 );
+			assertFalse( capturedCommands.toString().contains( "/save-all flush" ) );
+			GitUtils.copyNow();
+			for( int tries = 0; tries < 50 && !capturedCommands.toString().contains( "/save-all flush" ); tries++ )
+				Thread.sleep( 100 );
+			assertTrue( capturedCommands.toString().contains( "/save-all flush" ) );
+		}
+		finally
+		{
+			GitUtils.stopAutoSaveAndWait();
+			GitUtils.autoSaveSecondsInterval = before;
+			MainFrame.serverIsOn = false;
+			app.WorldHealth.current().worldOpened();
+		}
+	}
+
+	/** Con los ficheros cambiados por debajo, copiar subiria una mezcla de dos partidas. */
+	@Test
+	void aWorldChangedBelowIsToldAndNotCopied() throws Exception
+	{
+		java.nio.file.Path server = MainFrame.serverOpenedDirectory.toPath();
+		java.nio.file.Path region = Files.createDirectories( server.resolve( "world/region" ) ).resolve( "r.0.0.mca" );
+		Files.writeString( server.resolve( "world/level.dat" ), "level" );
+		Files.writeString( region, "abierto por el servidor" );
+		app.WorldFileGuard.remember( server );
+		Files.move( Files.writeString( server.resolve( "otro" ), "llegado de fuera" ), region, java.nio.file.StandardCopyOption.REPLACE_EXISTING );
+		try
+		{
+			assertFalse( GitUtils.performLiveSave() );
+			assertTrue( app.WorldHealth.current().has( app.WorldHealth.Kind.CHANGED_BELOW ) );
+			assertFalse( capturedCommands.toString().contains( "/save-all flush" ) );
+		}
+		finally
+		{
+			app.WorldFileGuard.forget();
+			app.WorldHealth.current().worldOpened();
+		}
 	}
 
 	@Test

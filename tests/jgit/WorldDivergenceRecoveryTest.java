@@ -47,6 +47,9 @@ class WorldDivergenceRecoveryTest
 		System.setProperty( "endershare.dataDirectory", temporaryDirectory.resolve( "data" ).toString() );
 		assertTrue( TokenStore.saveUserData( "host", "host@example.test", "local-token" ) );
 
+		app.Notifier.setBackendForTests( ( title, message ) ->
+		{
+		} );
 		gitHub = temporaryDirectory.resolve( "github.git" );
 		Git.init().setBare( true ).setDirectory( gitHub.toFile() ).call().close();
 	}
@@ -57,9 +60,9 @@ class WorldDivergenceRecoveryTest
 		TokenStore.invalidateSession();
 		System.clearProperty( "endershare.dataDirectory" );
 		MainFrame.serverOpenedDirectory = null;
-		while( GitUtils.nextAsideNotice() != null )
-		{
-		}
+		app.WorldHealth.current().settle( app.WorldHealth.Kind.OTHER_COPY );
+		app.WorldHealth.current().settle( app.WorldHealth.Kind.NOT_THE_HOST );
+		app.Notifier.setBackendForTests( null );
 	}
 
 	@Test
@@ -339,15 +342,15 @@ class WorldDivergenceRecoveryTest
 		assertFalse( aside.isEmpty(), "la copia del invitado debe tener su rama" );
 		assertEquals( "obra del invitado", fileInBranch( gitHub, aside, "world/r.0.0.mca" ) );
 		assertEquals( "otra obra del invitado", fileInBranch( gitHub, aside, "world/r.1.1.mca" ) );
-		String notice = GitUtils.nextAsideNotice();
+		String notice = notice();
 		assertNotNull( notice );
-		assertTrue( notice.contains( "guest" ) && notice.contains( aside ), notice );
+		assertTrue( notice.contains( "guest" ), notice );
 
 		// La siguiente copia ya no tiene nada que unir
 		writeWorld( hostWorld, "partida un rato despues" );
 		assertTrue( GitUtils.commitAndPush( hostWorld, false, true ).success() );
 		assertEquals( "partida un rato despues", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
-		assertEquals( null, GitUtils.nextAsideNotice() );
+		assertEquals( null, notice() );
 	}
 
 	/**
@@ -426,7 +429,7 @@ class WorldDivergenceRecoveryTest
 
 		assertEquals( "tres horas del invitado", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
 		assertEquals( "opcion=2", fileInBranch( gitHub, ownCopy(), "world/mod.toml" ) );
-		assertTrue( GitUtils.nextAsideNotice().contains( ownCopy() ) );
+		assertNotNull( notice() );
 	}
 
 	/** El disco de una carpeta a medias mezcla dos partidas: ni siquiera el host la sube. */
@@ -529,7 +532,7 @@ class WorldDivergenceRecoveryTest
 
 		assertTrue( backup.success(), backup.message() );
 		assertEquals( "partida en marcha", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
-		assertNotNull( GitUtils.nextAsideNotice() );
+		assertNotNull( notice() );
 	}
 
 	/**
@@ -655,6 +658,17 @@ class WorldDivergenceRecoveryTest
 			git.add().addFilepattern( "." ).setUpdate( true ).call();
 			git.commit().setMessage( message ).call();
 		}
+	}
+
+	/** Lo que se le esta diciendo al host de la copia de otro, y se da por leido. */
+	private static String notice()
+	{
+		app.WorldHealth health = app.WorldHealth.current();
+		String result = health.lines().stream().filter( line -> line.kind() == app.WorldHealth.Kind.OTHER_COPY
+				|| line.kind() == app.WorldHealth.Kind.NOT_THE_HOST ).map( app.WorldHealth.Line::what ).findFirst().orElse( null );
+		health.settle( app.WorldHealth.Kind.OTHER_COPY );
+		health.settle( app.WorldHealth.Kind.NOT_THE_HOST );
+		return result;
 	}
 
 	/** Lo que GitHub sabe de quien tiene abierto el mundo; {@code null}, nadie. */

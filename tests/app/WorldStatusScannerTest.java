@@ -125,6 +125,34 @@ class WorldStatusScannerTest
 		assertTrue( scanner.snapshot().isEmpty() );
 	}
 
+	/** El 30-dic-2026 a las 8:24 se cayo la red: el mundo de otro salia «Libre» y sonaba «ha quedado libre». */
+	@Test
+	void anUnansweredQuestionIsNotAFreeWorld()
+	{
+		HostLock.Status hosted = new HostLock.Status( true, false, false, true, "Vikkavv", java.time.Instant.now(), "sha",
+				HostLock.HostDetails.empty(), List.of() );
+		HostLock.Status unknown = new HostLock.Status( false, false, false, false, null, null, null,
+				HostLock.HostDetails.empty(), List.of(), false );
+		java.util.concurrent.atomic.AtomicReference<HostLock.Status> current = new java.util.concurrent.atomic.AtomicReference<>( hosted );
+		List<WorldStatusScanner.Transition> transitions = new ArrayList<>();
+		WorldStatusScanner scanner = new WorldStatusScanner( () -> List.of( "a/uno" ), repo -> current.get(), null );
+		scanner.setTransitionListener( transitions::add );
+		scanner.tick();
+
+		current.set( unknown );
+		scanner.ageStatusForTests( "a/uno", 120 );
+		scanner.tick();
+		WorldStatusScanner.WorldStatus seen = scanner.statusOf( "a/uno" ).orElseThrow();
+		assertTrue( !seen.known() && seen.hosted() && "Vikkavv".equals( seen.hostNickname() ) );
+		assertTrue( transitions.isEmpty() );
+
+		current.set( free() );
+		scanner.ageStatusForTests( "a/uno", 120 );
+		scanner.tick();
+		assertTrue( scanner.statusOf( "a/uno" ).orElseThrow().known() );
+		assertEquals( 1, transitions.size() );
+	}
+
 	@Test
 	void firesTransitionsOnlyOnRealChanges()
 	{

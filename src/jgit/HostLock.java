@@ -67,9 +67,21 @@ public final class HostLock
 	 * contestar" y autoriza el relevo automatico.
 	 */
 	public record Status( boolean locked, boolean mine, boolean stale, boolean reachable, String hostNickname,
-			Instant since, String contentSha, HostDetails details, List<WantToPlay> wantsToPlay )
+			Instant since, String contentSha, HostDetails details, List<WantToPlay> wantsToPlay, boolean known )
 	{
-		/** Nadie hostea: tambien el default seguro cuando no hay fichero. */
+		public Status( boolean locked, boolean mine, boolean stale, boolean reachable, String hostNickname,
+				Instant since, String contentSha, HostDetails details, List<WantToPlay> wantsToPlay )
+		{
+			this( locked, mine, stale, reachable, hostNickname, since, contentSha, details, wantsToPlay, true );
+		}
+
+		/** GitHub no ha contestado: ni libre ni ocupado. Darlo por libre invitaba a abrir el mundo de otro. */
+		static Status unknown()
+		{
+			return new Status( false, false, false, false, null, null, null, HostDetails.empty(), List.of(), false );
+		}
+
+		/** Nadie hostea: GitHub ha contestado y no hay fichero. */
 		static Status free()
 		{
 			return new Status( false, false, false, false, null, null, null, HostDetails.empty(), List.of() );
@@ -450,10 +462,8 @@ public final class HostLock
 		}
 		catch( Exception readFailure )
 		{
-			// Default seguro para la vista: quien decide de verdad es acquire(), que
-			// ante un fallo de red se niega a arrancar
 			app.Log.event( "HOST_LOCK", "No se pudo leer el fichero de hosting de " + repoFullName, readFailure );
-			result = Status.free();
+			result = Status.unknown();
 		}
 		return result;
 	}

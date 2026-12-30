@@ -142,6 +142,85 @@ class MinecraftDashboardTest
 		assertEquals( List.of( "createRepository" ), asked );
 	}
 
+	/** Mientras se juega manda lo que pasa ahora, no como quedo la copia de arrancar. */
+	@Test
+	void aCopyFailingWhileYouPlayIsNotShownAsUpToDate() throws Exception
+	{
+		app.WorldHealth health = app.WorldHealth.current();
+		health.worldOpened();
+		MinecraftDashboard dashboard = open( state( Phase.ONLINE ) );
+		show( dashboard, Page.OVERVIEW );
+		assertTrue( visibleText( dashboard ).contains( "Up to date" ) );
+		try
+		{
+			health.copyFailed( app.Failure.GITHUB_DOWN );
+			SwingUtilities.invokeAndWait( dashboard::updateHealth );
+			String text = visibleText( dashboard );
+			assertFalse( text.contains( "Up to date" ), text );
+			assertTrue( text.contains( "Not copied" ) && text.contains( "GitHub is not answering" ), text );
+			click( dashboard, "Retry now" );
+			assertEquals( List.of( "copyNow" ), asked );
+
+			// En la pagina de la copia, un solo boton para lo mismo
+			show( dashboard, Page.BACKUPS );
+			assertFalse( visibleText( dashboard ).contains( "Copy now" ) );
+			health.copied();
+			SwingUtilities.invokeAndWait( dashboard::updateHealth );
+			assertTrue( visibleText( dashboard ).contains( "Up to date" ) );
+		}
+		finally
+		{
+			health.worldOpened();
+		}
+	}
+
+	@Test
+	void theSameActivityTakesOneLineAndKeepsTheRest() throws Exception
+	{
+		MinecraftDashboard dashboard = open( state( Phase.ONLINE ) );
+		show( dashboard, Page.OVERVIEW );
+		SwingUtilities.invokeAndWait( () ->
+		{
+			dashboard.appendActivity( "19:10  Public address ready" );
+			for( String minute : List.of( "19:21", "19:31", "19:41" ) )
+				dashboard.appendActivity( minute + "  World copied" );
+			dashboard.appendActivity( "19:42  Alex joined" );
+			dashboard.appendActivity( "19:51  World copied" );
+		} );
+		String text = visibleText( dashboard );
+		assertTrue( text.contains( "19:10  Public address ready\n19:41  World copied, 3 times since 19:21\n19:42  Alex joined\n19:51  World copied" ), text );
+	}
+
+	@Test
+	void aWorldGitHubSaysNothingAboutIsNotFree() throws Exception
+	{
+		MinecraftDashboard dashboard = open( state( Phase.OFFLINE )
+				.worlds( List.of( new ServerEntry( "farm", "/w/farm", "Fabric", Kind.LOCAL, false, World.unknown(), null, null ) ) ) );
+		show( dashboard, Page.SERVERS );
+		String text = visibleText( dashboard );
+		assertTrue( text.contains( "No connection" ) && !text.contains( "Free" ), text );
+	}
+
+	@Test
+	void earlierCopiesAreSeenAlwaysAndTouchedOnlyWithTheWorldStopped() throws Exception
+	{
+		jgit.WorldCopies.Copy newest = new jgit.WorldCopies.Copy( "now", java.time.Instant.now(), "DCV05" );
+		jgit.WorldCopies.Copy copy = new jgit.WorldCopies.Copy( "abc", java.time.Instant.now().minusSeconds( 900 ), "Vikkavv" );
+		MinecraftDashboard dashboard = open( state( Phase.ONLINE ) );
+		show( dashboard, Page.BACKUPS );
+		assertTrue( asked.contains( "findCopies" ) );
+		SwingUtilities.invokeAndWait( () -> dashboard.showCopies( List.of( newest, copy ), "" ) );
+		String text = visibleText( dashboard );
+		assertTrue( text.contains( "Vikkavv" ) && text.contains( "stop the world first" ) && !text.contains( "Go back" ), text );
+
+		update( dashboard, state( Phase.OFFLINE ) );
+		click( dashboard, "Go back" );
+		assertTrue( asked.contains( "goBackTo:abc" ) );
+
+		SwingUtilities.invokeAndWait( () -> dashboard.showCopies( List.of(), "They could not be read: GitHub is not answering." ) );
+		assertTrue( visibleText( dashboard ).contains( "GitHub is not answering" ) );
+	}
+
 	// ---- La lista de mundos -------------------------------------------------
 
 	@Test
@@ -496,6 +575,21 @@ class MinecraftDashboardTest
 
 	private final class Recorder implements Actions
 	{
+		@Override
+		public void findCopies()
+		{
+			asked.add( "findCopies" );
+		}
+		@Override
+		public void goBackTo( jgit.WorldCopies.Copy copy )
+		{
+			asked.add( "goBackTo:" + copy.commit() );
+		}
+		@Override
+		public void copyNow()
+		{
+			asked.add( "copyNow" );
+		}
 		@Override
 		public void toggleServer()
 		{

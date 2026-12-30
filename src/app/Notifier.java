@@ -33,8 +33,8 @@ public final class Notifier
 	{
 	}
 
-	/** Solo para tests: sustituye el backend real por uno capturador. */
-	static void setBackendForTests( Backend replacement )
+	/** Solo para tests ( tambien los de otro paquete ): sustituye el backend real por uno capturador. */
+	public static void setBackendForTests( Backend replacement )
 	{
 		backend = replacement != null ? replacement : Notifier::showWithOperatingSystem;
 	}
@@ -85,6 +85,19 @@ public final class Notifier
 		{
 			if( isEnabled() )
 				backend.show( title, message );
+		}
+		catch( Exception notifyFailure )
+		{
+			Log.event( "NOTIFIER", "No se pudo mostrar una notificacion", notifyFailure );
+		}
+	}
+
+	/** Algo se puede perder si nadie hace nada: sale aunque los avisos de los mundos esten apagados. Nunca lanza. */
+	public static void notifyProblem( String title, String message )
+	{
+		try
+		{
+			backend.show( title, message );
 		}
 		catch( Exception notifyFailure )
 		{

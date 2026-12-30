@@ -36,8 +36,13 @@ public final class WorldStatusScanner
 
 	/** Foto inmutable del estado de un mundo en el momento de consultarlo. */
 	public record WorldStatus( String repoFullName, boolean hosted, boolean mine, boolean stale,
-			String hostNickname, Instant checkedAt, HostLock.HostDetails details, List<HostLock.WantToPlay> wantsToPlay )
+			String hostNickname, Instant checkedAt, HostLock.HostDetails details, List<HostLock.WantToPlay> wantsToPlay, boolean known )
 	{
+		/** La misma foto de antes, mirada ahora sin que GitHub contestara. */
+		private WorldStatus unanswered( Instant when )
+		{
+			return new WorldStatus( repoFullName, hosted, mine, stale, hostNickname, when, details, wantsToPlay, false );
+		}
 	}
 
 	/** Cambio REAL de estado de un mundo entre dos refrescos consecutivos. */
@@ -124,7 +129,7 @@ public final class WorldStatusScanner
 		if( known != null )
 			statuses.put( repoFullName, new WorldStatus( known.repoFullName(), known.hosted(), known.mine(),
 					known.stale(), known.hostNickname(), known.checkedAt().minusSeconds( seconds ), known.details(),
-					known.wantsToPlay() ) );
+					known.wantsToPlay(), known.known() ) );
 	}
 
 	public Optional<WorldStatus> statusOf( String repoFullName )
@@ -173,7 +178,17 @@ public final class WorldStatusScanner
 			WorldStatus previous = statuses.get( candidate );
 			WorldStatus refreshed = new WorldStatus( candidate,
 					lock.locked() && !lock.stale(), lock.mine(), lock.stale(), lock.hostNickname(), Instant.now(),
-					lock.details(), lock.wantsToPlay() == null ? List.of() : lock.wantsToPlay() );
+					lock.details(), lock.wantsToPlay() == null ? List.of() : lock.wantsToPlay(), lock.known() );
+			// Sin respuesta no ha cambiado nada, que se sepa: se guarda la foto de antes, y
+			// nadie recibe un «ha quedado libre» porque se haya caido la red
+			if( !lock.known() )
+			{
+				WorldStatus kept = previous == null ? refreshed : previous.unanswered( Instant.now() );
+				statuses.put( candidate, kept );
+				if( listener != null )
+					listener.accept( kept );
+				return;
+			}
 			statuses.put( candidate, refreshed );
 			if( listener != null )
 				listener.accept( refreshed );

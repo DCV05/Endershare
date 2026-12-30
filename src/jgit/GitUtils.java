@@ -192,8 +192,13 @@ public final class GitUtils
 		}
 	}
 
-	public record BackupPushResult( boolean success, int committedBatches, String message )
+	/** @param failure por que no ha salido, o {@code null} si salio o si lo cuenta el mensaje */
+	public record BackupPushResult( boolean success, int committedBatches, String message, app.Failure failure )
 	{
+		public BackupPushResult( boolean success, int committedBatches, String message )
+		{
+			this( success, committedBatches, message, null );
+		}
 	}
 
 	// ---- FASE 2 — Alta del backup privado ----------------------------------
@@ -1415,21 +1420,21 @@ public final class GitUtils
 		return commitAndPush( repoDirectory, isServerStopping, false );
 	}
 
-	/** Avisos de copias ajenas que nadie ha ensenado todavia. */
-	private static final java.util.Queue<String> asideNotices = new java.util.concurrent.ConcurrentLinkedQueue<>();
-
-	/** El siguiente aviso de que otro ha subido este mundo desde otro ordenador, o {@code null}. */
-	public static String nextAsideNotice()
-	{
-		return asideNotices.poll();
-	}
-
 	private static PushCheckResult pushAndNote( Git git, UsernamePasswordCredentialsProvider credentials, boolean hostAuthority )
 			throws GitAPIException
 	{
 		PushCheckResult result = pushAndCheckDetailed( git, credentials, hostAuthority );
 		if( result.aside() != null )
-			asideNotices.add( result.aside() );
+		{
+			// Si la nuestra entro, es una noticia; si no, el mundo ya no es nuestro
+			String notice = result.aside();
+			if( result.success() )
+				app.WorldHealth.current().raise( app.WorldHealth.Kind.OTHER_COPY, app.WorldHealth.Severity.NOTICE,
+						app.WorldHealth.Remedy.UNDERSTOOD, () -> notice );
+			else
+				app.WorldHealth.current().raise( app.WorldHealth.Kind.NOT_THE_HOST, app.WorldHealth.Severity.SERIOUS,
+						app.WorldHealth.Remedy.STOP_WORLD, () -> notice );
+		}
 		return result;
 	}
 
@@ -1464,7 +1469,8 @@ public final class GitUtils
 		}
 		catch( Exception invalidSession )
 		{
-			return new BackupPushResult( false, 0, tr( "The GitHub session is invalid. Sign in again and retry." ) );
+			return new BackupPushResult( false, 0, tr( "The GitHub session is invalid. Sign in again and retry." ),
+					app.Failure.SESSION_EXPIRED );
 		}
 
 		UsernamePasswordCredentialsProvider credentials = new UsernamePasswordCredentialsProvider( userdata.get( "nickname" ),
@@ -1607,10 +1613,9 @@ public final class GitUtils
 		catch( Exception backupFailure )
 		{
 			app.Log.event( "GIT_BACKUP", "El backup de " + repoDirectory + " no pudo completarse", backupFailure );
-			String detail = backupFailure.getMessage() == null
-					? backupFailure.getClass().getSimpleName()
-					: backupFailure.getMessage();
-			return new BackupPushResult( false, 0, tr( "The copy could not be finished: {0}", detail ) );
+			app.Failure failure = app.Failure.of( backupFailure );
+			return new BackupPushResult( false, 0,
+					(tr( "The copy could not be finished: {0}.", failure.what() ) + " " + failure.todo()).trim(), failure );
 		}
 	}
 
@@ -1701,9 +1706,10 @@ public final class GitUtils
 		{
 			String host = hostNamedIn( repo, remote );
 			String mine = keepOwnCopyAside( git, credentials, myNickname );
+			app.Log.event( "GIT_BACKUP", "La copia de este ordenador queda en " + mine );
 			throw new NotOursException( host == null || host.equalsIgnoreCase( myNickname )
-					? tr( "Someone has played since your last copy, so this one was not put on top. Yours is kept in {0}.", mine )
-					: tr( "{0} has this world open now, so this copy was not put on top of theirs. It is kept in {1}.", host, mine ) );
+					? tr( "Someone has played since your last copy, so this one was not put on top. Yours is kept aside on GitHub." )
+					: tr( "{0} has this world open now, so this copy was not put on top of theirs. It is kept aside on GitHub. Stop the world.", host ) );
 		}
 
 		RevCommit theirs = lastForeignWorldCommit( repo, remote );
@@ -1713,7 +1719,7 @@ public final class GitUtils
 			String branch = otherCopyBranch( who );
 			keepInBranch( git, credentials, theirs.name(), branch );
 			app.Log.event( "GIT_BACKUP", "La copia que " + who + " subio desde otro ordenador queda en " + branch );
-			result = tr( "{0} uploaded this world from another computer while you had it open. Yours has not changed; theirs is kept in {1}.", who, branch );
+			result = tr( "{0} uploaded this world from another computer while you had it open. Yours has not changed; theirs is kept aside on GitHub.", who );
 		}
 
 		// El fichero de hosting es lo unico que se toma de GitHub: el servidor no lo usa
@@ -1881,6 +1887,13 @@ public final class GitUtils
 				updateFound ? tr( "GitHub accepted the push." ) : tr( "Git did not report a remote branch update." ), false, null );
 	}
 
+	/** Un push suelto, sin rescate si GitHub ha avanzado: quien llama tiene el mundo a su nombre y deshace lo suyo. */
+	static BackupPushResult pushConfirmed( Git git, UsernamePasswordCredentialsProvider credentials ) throws GitAPIException
+	{
+		PushCheckResult pushed = pushOnce( git, credentials );
+		return new BackupPushResult( pushed.success(), pushed.success() ? 1 : 0, pushed.message() );
+	}
+
 	/** Todo lo que Git ve distinto, menos lo que el preflight considera de runtime. */
 	private static Set<String> backupPaths( Status status )
 	{
@@ -2045,28 +2058,104 @@ public final class GitUtils
 			autoSaveProcess = new Thread( () ->
 			{
 				serverAutoSaveIsActive = true;
-				// El arranque acaba de pushear el mundo al día: el primer guardado espera un intervalo entero
-				while( serverAutoSaveIsActive && MainFrame.serverProcess != null && MainFrame.serverProcess.isAlive() )
+				try
 				{
-					try
-					{
-						Thread.sleep( autoSaveSecondsInterval * 1000L );
-					}
-					catch( InterruptedException interrupted )
-					{
-						// La interrupcion llega desde stopAutoSaveAndWait: se restaura el
-						// flag y se sale, el backup de parada se encarga del resto
-						Thread.currentThread().interrupt();
-						break;
-					}
-					if( !serverAutoSaveIsActive || MainFrame.serverProcess == null || !MainFrame.serverProcess.isAlive() )
-						break;
-					performLiveSave();
+					keepCopying();
 				}
-				serverAutoSaveIsActive = false;
+				finally
+				{
+					serverAutoSaveIsActive = false;
+					app.WorldHealth.current().nextCopyAt( null );
+				}
 			}, "endershare-live-autosave" );
 			autoSaveProcess.setDaemon( true );
 			autoSaveProcess.start();
+		}
+	}
+
+	/** Un fallo pasajero no espera al turno siguiente: con diez minutos por turno, dos fallos eran media hora sin copia. */
+	private static final long[] RETRY_SECONDS = { 60, 120, 300 };
+	private static final Object COPY_SIGNAL   = new Object();
+	private static boolean copyAsked;
+
+	private static void keepCopying()
+	{
+		int failures = 0;
+		// El arranque acaba de pushear el mundo al día: el primer guardado espera un intervalo entero
+		while( serverAutoSaveIsActive && isServerAlive() )
+		{
+			long seconds = failures == 0 ? autoSaveSecondsInterval
+					: Math.min( autoSaveSecondsInterval, RETRY_SECONDS[Math.min( failures, RETRY_SECONDS.length ) - 1] );
+			app.WorldHealth.current().nextCopyAt( java.time.Instant.now().plusSeconds( seconds ) );
+			if( !waitForNextCopy( seconds ) || !serverAutoSaveIsActive || !isServerAlive() )
+				break;
+			failures = copyWhilePlaying() ? 0 : failures + 1;
+		}
+	}
+
+	/**
+	 * Una copia que NUNCA lanza. Sin esto, un error que no fuera Exception mataba el
+	 * hilo de las copias: el mundo seguía abierto, la pantalla en «Al día» y no se
+	 * volvía a copiar nada hasta pararlo.
+	 */
+	private static boolean copyWhilePlaying()
+	{
+		boolean result = false;
+		try
+		{
+			result = performLiveSave();
+		}
+		catch( Throwable unexpected )
+		{
+			app.Log.event( "GIT_BACKUP", "La copia en marcha fallo por donde nadie la esperaba", unexpected );
+			app.WorldHealth.current().copyFailed( app.Failure.of( unexpected ) );
+		}
+		return result;
+	}
+
+	private static boolean isServerAlive()
+	{
+		return MainFrame.serverProcess != null && MainFrame.serverProcess.isAlive();
+	}
+
+	/** @return false si le han pedido que pare: la copia de parada se encarga del resto */
+	private static boolean waitForNextCopy( long seconds )
+	{
+		boolean result = true;
+		long deadline  = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos( seconds );
+		synchronized( COPY_SIGNAL )
+		{
+			try
+			{
+				for( long left = deadline - System.nanoTime(); left > 0 && !copyAsked; left = deadline - System.nanoTime() )
+					COPY_SIGNAL.wait( Math.max( 1, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis( left ) ) );
+			}
+			catch( InterruptedException interrupted )
+			{
+				Thread.currentThread().interrupt();
+				result = false;
+			}
+			copyAsked = false;
+		}
+		return result;
+	}
+
+	/** «Copiar ahora»: adelanta la siguiente, o hace una suelta si las automáticas están apagadas. */
+	public static void copyNow()
+	{
+		if( serverAutoSaveIsActive )
+		{
+			synchronized( COPY_SIGNAL )
+			{
+				copyAsked = true;
+				COPY_SIGNAL.notifyAll();
+			}
+		}
+		else if( isServerAlive() )
+		{
+			Thread once = new Thread( GitUtils::copyWhilePlaying, "endershare-copy-now" );
+			once.setDaemon( true );
+			once.start();
 		}
 	}
 
@@ -2077,11 +2166,25 @@ public final class GitUtils
 	 * el bucle: un corte transitorio de red o del antivirus no debe dejar el mundo
 	 * sin protección en caliente.
 	 */
-	static void performLiveSave()
+	static boolean performLiveSave()
 	{
 		synchronized( LIVE_SAVE_MUTEX )
 		{
-			boolean pushed = false;
+			app.WorldHealth health = app.WorldHealth.current();
+			List<Path> replaced    = app.WorldFileGuard.replaced();
+			if( !replaced.isEmpty() )
+			{
+				// Lo del disco ya no es lo que se está jugando: copiarlo subiría una mezcla
+				// de dos partidas encima de la última copia buena
+				app.Log.event( "WORLD_GUARD", "Ficheros cambiados con el mundo abierto: " + replaced );
+				int count = replaced.size();
+				health.raise( app.WorldHealth.Kind.CHANGED_BELOW, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.STOP_WORLD,
+						() -> tr( "Another program has changed {0} world files while it was open. What you play in those places is not being saved. Stop the world and start it again.", count ) );
+				return false;
+			}
+			warnAboutLittleSpace();
+
+			BackupPushResult copy = new BackupPushResult( false, 0, "", app.Failure.MINECRAFT_SILENT );
 			try
 			{
 				ForgeUtils.sendCommand( "/save-off", MainFrame.serverProcess, MainFrame.serverWriter );
@@ -2090,7 +2193,8 @@ public final class GitUtils
 				if( flushed )
 				{
 					ForgeUtils.sendCommand( "/say Saving world, creating backup...", MainFrame.serverProcess, MainFrame.serverWriter );
-					pushed = autoCommitAndPush();
+					// Con el server de esta maquina corriendo: es EL host activo
+					copy = commitAndPush( MainFrame.serverOpenedDirectory.toPath(), false, true );
 				}
 			}
 			finally
@@ -2098,13 +2202,39 @@ public final class GitUtils
 				// Pase lo que pase, el server recupera su guardado normal
 				ForgeUtils.sendCommand( "/save-on", MainFrame.serverProcess, MainFrame.serverWriter );
 			}
+			if( copy.success() )
+				health.copied();
+			// Si el mundo ya es de otro, eso es lo que hay que leer, y no «la copia ha fallado»
+			else if( !health.has( app.WorldHealth.Kind.NOT_THE_HOST ) )
+				health.copyFailed( copy.failure() == null ? app.Failure.UNKNOWN : copy.failure() );
 			if( MainFrame.window != null )
 			{
-				MainFrame.window.appendDashboardActivity( pushed
+				MainFrame.window.appendDashboardActivity( copy.success()
 						? tr( "World copied to GitHub while you play" )
-						: tr( "The copy while playing failed. It is tried again later" ) );
-				MainFrame.window.tellAboutOtherCopies();
+						: tr( "The copy while playing failed: {0}", (copy.failure() == null ? app.Failure.UNKNOWN : copy.failure()).what() ) );
 			}
+			return copy.success();
+		}
+	}
+
+	/** Un disco lleno corta la copia a medias y también lo que escribe Minecraft: se dice antes. */
+	private static final long LITTLE_SPACE_BYTES = 2L * 1024 * 1024 * 1024;
+
+	private static void warnAboutLittleSpace()
+	{
+		app.WorldHealth health = app.WorldHealth.current();
+		try
+		{
+			long free = Files.getFileStore( MainFrame.serverOpenedDirectory.toPath() ).getUsableSpace();
+			if( free < LITTLE_SPACE_BYTES )
+				health.raise( app.WorldHealth.Kind.LITTLE_SPACE, app.WorldHealth.Severity.WARNING, app.WorldHealth.Remedy.UNDERSTOOD,
+						() -> tr( "This computer has {0} left. Free some space: without it the world cannot be saved.", GitBackupPreflight.humanSize( free ) ) );
+			else
+				health.settle( app.WorldHealth.Kind.LITTLE_SPACE );
+		}
+		catch( IOException unmeasurable )
+		{
+			// Si no se puede medir, el fallo de verdad se vera al copiar
 		}
 	}
 

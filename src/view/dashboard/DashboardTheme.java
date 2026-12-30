@@ -70,6 +70,7 @@ public final class DashboardTheme
 	public static final Color WARN               = new ThemeColor( 0xB45309, 0xFBBF24 );
 	public static final Color STOP               = new ThemeColor( 0xDC2626, 0xEF4444 );
 	public static final Color STOP_TINT          = new ThemeColor( 0xFCF2F2, 0x322123 );
+	public static final Color WARN_TINT          = new ThemeColor( 0xFDF7EC, 0x2D281F );
 
 	/** Cuatro tamaños y ninguno mas: rotulo, texto, titulo y cifra. */
 	public static final int LABEL  = 12;

@@ -40,6 +40,35 @@ public final class When
 		return local.format( DateTimeFormatter.ofPattern( pattern, locale ) );
 	}
 
+	/** Con la hora siempre, que en una lista de copias es lo que las distingue. */
+	public static String exactly( Instant moment )
+	{
+		LocalDate day = LocalDateTime.ofInstant( moment, ZoneId.systemDefault() ).toLocalDate();
+		return day.isBefore( LocalDate.now().minusDays( 1 ) ) ? tr( "{0} at {1}", at( moment ), hour( moment ) ) : at( moment );
+	}
+
+	/** Dentro de una frase, lo de hoy no necesita decir que es hoy: «desde las 21:02». */
+	public static String since( Instant moment )
+	{
+		return isToday( moment ) ? tr( "since today at {0}", hour( moment ) ) : tr( "since {0}", at( moment ) );
+	}
+
+	/** «a las 21:14», para lo que va a pasar enseguida. */
+	public static String soon( Instant moment )
+	{
+		return isToday( moment ) ? tr( "at {0}", hour( moment ) ) : at( moment );
+	}
+
+	private static boolean isToday( Instant moment )
+	{
+		return LocalDateTime.ofInstant( moment, ZoneId.systemDefault() ).toLocalDate().equals( LocalDate.now() );
+	}
+
+	private static String hour( Instant moment )
+	{
+		return LocalDateTime.ofInstant( moment, ZoneId.systemDefault() ).format( DateTimeFormatter.ofPattern( "HH:mm" ) );
+	}
+
 	/** Tiempo en marcha: «1 h 24 min», que se lee de un vistazo y no baila cada segundo. */
 	public static String lasting( Duration elapsed )
 	{
