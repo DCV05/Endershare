@@ -227,7 +227,7 @@ class MinecraftDashboardTest
 		String text = visibleText( dashboard );
 		assertTrue( text.contains( "No connection" ) && !text.contains( "Free" ), text );
 		assertTrue( text.contains( "Of 1 it is not known" ), text );
-		assertFalse( rowButtons( dashboard ).contains( "Play" ), "no se arranca un mundo que puede tener otro" );
+		assertEquals( List.of( "Retry now" ), rowButtons( dashboard ), "no se arranca un mundo que puede tener otro" );
 	}
 
 	@Test

@@ -1984,6 +1984,9 @@ public final class MinecraftDashboard extends JPanel
 			return Ui.button( tr( "Play" ), isLive( entry ) ? ButtonKind.PRIMARY : ButtonKind.SECONDARY, () -> actions.playWorld( entry ) );
 		if( entry.remoteOnly() )
 			return Ui.button( tr( "Download" ), ButtonKind.SECONDARY, () -> actions.downloadWorld( entry ) );
+		// «Entrar» aqui sonaria a que se puede jugar: lo util es volver a preguntar a GitHub
+		if( entry.world() != null && !entry.world().known() )
+			return Ui.button( tr( "Retry now" ), ButtonKind.SECONDARY, actions::refreshNetwork );
 		return Ui.button( tr( "Enter" ), ButtonKind.SECONDARY, () -> openWorld( entry ) );
 	}
 
