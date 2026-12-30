@@ -98,11 +98,11 @@ public enum Failure
 			result = OUT_OF_MEMORY;
 		else if( mentions( message, "no space left", "not enough space", "espacio en disco", "disk full" ) )
 			result = DISK_FULL;
-		else if( mentions( message, "not authorized", "401", "bad credentials", "authentication is required" ) )
+		else if( answers( message, "401" ) || mentions( message, "not authorized", "bad credentials", "authentication is required" ) )
 			result = SESSION_EXPIRED;
-		else if( mentions( message, "403", "permission to", "not permitted", "git-receive-pack not found", "repository not found" ) )
+		else if( answers( message, "403" ) || mentions( message, "permission to", "not permitted", "git-receive-pack not found", "repository not found" ) )
 			result = NO_ACCESS;
-		else if( mentions( message, "408", "429", "500 ", "502", "503", "504", "timed out", "timeout" ) || cause instanceof SocketTimeoutException )
+		else if( answers( message, "408", "429", "500", "502", "503", "504" ) || mentions( message, "timed out", "timeout" ) || cause instanceof SocketTimeoutException )
 			result = GITHUB_DOWN;
 		else if( cause instanceof UnknownHostException || cause instanceof ConnectException || cause instanceof NoRouteToHostException
 				|| cause instanceof SocketException || cause instanceof javax.net.ssl.SSLException
@@ -114,6 +114,12 @@ public enum Failure
 						"utilizado por otro proceso", "bloqueada una parte", "acceso denegado" ) )
 			result = FILE_IN_USE;
 		return result;
+	}
+
+	/** Un código de respuesta suelto, y no tres cifras dentro del nombre de un fichero o de un commit. */
+	private static boolean answers( String message, String... codes )
+	{
+		return java.util.regex.Pattern.compile( "\\b(" + String.join( "|", codes ) + ")\\b" ).matcher( message ).find();
 	}
 
 	private static boolean mentions( String message, String... fragments )

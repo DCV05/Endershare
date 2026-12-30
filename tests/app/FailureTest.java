@@ -52,6 +52,7 @@ class FailureTest
 	{
 		String pepe = "https://github.com/pepe401/mundo403.git: 408 Request Timeout";
 		assertEquals( Failure.GITHUB_DOWN, Failure.of( new TransportException( pepe ) ) );
+		assertEquals( Failure.UNKNOWN, Failure.of( new IOException( "Missing blob aa401b0000000000000000000000000000000000" ) ) );
 	}
 
 	@Test
