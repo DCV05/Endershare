@@ -47,13 +47,7 @@ public final class When
 		return day.isBefore( LocalDate.now().minusDays( 1 ) ) ? tr( "{0} at {1}", at( moment ), hour( moment ) ) : at( moment );
 	}
 
-	/** Dentro de una frase, lo de hoy no necesita decir que es hoy: «desde las 21:02». */
-	public static String since( Instant moment )
-	{
-		return isToday( moment ) ? tr( "since today at {0}", hour( moment ) ) : tr( "since {0}", at( moment ) );
-	}
-
-	/** «a las 21:14», para lo que va a pasar enseguida. */
+	/** Dentro de una frase, lo de hoy no necesita decir que es hoy: «a las 21:14». */
 	public static String soon( Instant moment )
 	{
 		return isToday( moment ) ? tr( "at {0}", hour( moment ) ) : at( moment );

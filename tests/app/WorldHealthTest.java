@@ -51,7 +51,7 @@ class WorldHealthTest
 		WorldHealth.Line line = health.lines().get( 0 );
 		assertEquals( Severity.WARNING, line.severity() );
 		assertEquals( Remedy.RETRY_COPY, line.remedy() );
-		assertTrue( line.what().contains( "GitHub is not answering" ), line.what() );
+		assertTrue( line.what().startsWith( "GitHub is not answering" ), line.what() );
 		assertTrue( line.what().contains( "safe on this computer" ), line.what() );
 		assertTrue( onTheDesktop.isEmpty(), "un tropiezo no interrumpe la partida" );
 

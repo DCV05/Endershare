@@ -115,7 +115,7 @@ public class UiButton extends JButton
 		{
 			case PRIMARY -> DashboardTheme.ACCENT;
 			case DANGER -> DashboardTheme.STOP;
-			case SECONDARY -> hovered ? DashboardTheme.BORDER : DashboardTheme.HAIRLINE;
+			case SECONDARY -> hovered ? DashboardTheme.TEXT_MUTED : DashboardTheme.BORDER;
 			case QUIET -> null;
 		};
 		if( fill != null )

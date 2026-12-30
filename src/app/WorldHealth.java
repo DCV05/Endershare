@@ -195,6 +195,12 @@ public final class WorldHealth
 		return raised.containsKey( kind );
 	}
 
+	/** Se esta perdiendo algo, o se va a perder: nada de esto puede ir al lado de un «todo bien». */
+	public boolean isSerious()
+	{
+		return lines().stream().anyMatch( line -> line.severity() == Severity.SERIOUS );
+	}
+
 	public synchronized List<Line> lines()
 	{
 		List<Line> result = new ArrayList<>();
@@ -214,15 +220,17 @@ public final class WorldHealth
 		Failure failure = copies.failure();
 		boolean tooLong = Duration.between( copies.last() == null ? copies.failingSince() : copies.last(), clock.get() )
 				.compareTo( TOO_LONG_WITHOUT_COPY ) >= 0;
-		String what = copies.last() == null
-				? tr( "This world is not copied to GitHub: {0}.", failure.what() )
-				: tr( "Not copied to GitHub {0}: {1}.", When.since( copies.last() ), failure.what() );
-		String then = failure.todo();
+		// Primero la causa, que es lo que decide que hacer; luego desde cuando y que pasa ahora
+		String cause = failure.what();
+		StringBuilder what = new StringBuilder( cause.substring( 0, 1 ).toUpperCase() ).append( cause.substring( 1 ) ).append( '.' );
+		if( copies.last() != null )
+			what.append( ' ' ).append( tr( "Last copy {0}.", When.soon( copies.last() ) ) );
+		if( !failure.todo().isEmpty() )
+			what.append( ' ' ).append( failure.todo() );
 		if( failure.passes() )
-			then = copies.next() == null
-					? (then + " " + tr( "It is safe on this computer." )).trim()
-					: (then + " " + tr( "It is safe on this computer and is tried again {0}.", When.soon( copies.next() ) )).trim();
-		return new Line( Kind.COPY, tooLong || !failure.passes() ? Severity.SERIOUS : Severity.WARNING, what + " " + then,
+			what.append( ' ' ).append( copies.next() == null ? tr( "The world is safe on this computer." )
+					: tr( "The world is safe on this computer; it is tried again {0}.", When.soon( copies.next() ) ) );
+		return new Line( Kind.COPY, tooLong || !failure.passes() ? Severity.SERIOUS : Severity.WARNING, what.toString(),
 				failure == Failure.SESSION_EXPIRED ? Remedy.SIGN_IN : Remedy.RETRY_COPY );
 	}
 

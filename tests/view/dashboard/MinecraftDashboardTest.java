@@ -157,7 +157,7 @@ class MinecraftDashboardTest
 			SwingUtilities.invokeAndWait( dashboard::updateHealth );
 			String text = visibleText( dashboard );
 			assertFalse( text.contains( "Up to date" ), text );
-			assertTrue( text.contains( "Not copied" ) && text.contains( "GitHub is not answering" ), text );
+			assertTrue( text.contains( "Behind" ) && text.contains( "GitHub is not answering" ), text );
 			click( dashboard, "Retry now" );
 			assertEquals( List.of( "copyNow" ), asked );
 
@@ -171,6 +171,33 @@ class MinecraftDashboardTest
 		finally
 		{
 			health.worldOpened();
+		}
+	}
+
+	/** Con lo jugado perdiendose no hay un «en marcha» en verde ni un «ya se puede entrar» al lado. */
+	@Test
+	void nothingLooksFineWhileTheGameIsBeingLost() throws Exception
+	{
+		app.WorldHealth health = app.WorldHealth.current();
+		app.Notifier.setBackendForTests( ( title, message ) ->
+		{
+		} );
+		health.worldOpened();
+		MinecraftDashboard dashboard = open( state( Phase.ONLINE ) );
+		show( dashboard, Page.OVERVIEW );
+		assertTrue( visibleText( dashboard ).contains( "Running" ) );
+		try
+		{
+			health.raise( app.WorldHealth.Kind.CHANGED_BELOW, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.STOP_WORLD, () -> "files changed" );
+			SwingUtilities.invokeAndWait( dashboard::updateHealth );
+			String text = visibleText( dashboard );
+			assertTrue( text.contains( "files changed" ) && text.contains( "Needs attention" ), text );
+			assertFalse( text.contains( "Running" ) || text.contains( "detail" ), text );
+		}
+		finally
+		{
+			health.worldOpened();
+			app.Notifier.setBackendForTests( null );
 		}
 	}
 
@@ -199,6 +226,8 @@ class MinecraftDashboardTest
 		show( dashboard, Page.SERVERS );
 		String text = visibleText( dashboard );
 		assertTrue( text.contains( "No connection" ) && !text.contains( "Free" ), text );
+		assertTrue( text.contains( "Of 1 it is not known" ), text );
+		assertFalse( rowButtons( dashboard ).contains( "Play" ), "no se arranca un mundo que puede tener otro" );
 	}
 
 	@Test
@@ -211,7 +240,7 @@ class MinecraftDashboardTest
 		assertTrue( asked.contains( "findCopies" ) );
 		SwingUtilities.invokeAndWait( () -> dashboard.showCopies( List.of( newest, copy ), "" ) );
 		String text = visibleText( dashboard );
-		assertTrue( text.contains( "Vikkavv" ) && text.contains( "stop the world first" ) && !text.contains( "Go back" ), text );
+		assertTrue( text.contains( "Vikkavv" ) && text.contains( "Stop the world and" ) && !text.contains( "Go back" ), text );
 
 		update( dashboard, state( Phase.OFFLINE ) );
 		click( dashboard, "Go back" );
