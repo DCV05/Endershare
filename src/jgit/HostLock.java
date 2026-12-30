@@ -386,18 +386,27 @@ public final class HostLock
 			refresher.setDaemon( true );
 			return refresher;
 		} );
-		oldVersionsRefresher.scheduleWithFixedDelay( () ->
+		oldVersionsRefresher.scheduleWithFixedDelay( () -> renewOldNotice( repoFullName ),
+				OldVersionsLock.REFRESH_SECONDS, OldVersionsLock.REFRESH_SECONDS, TimeUnit.SECONDS );
+	}
+
+	/** Una renovacion. Si el mundo ya no es nuestro, porque otro nos ha relevado, no se vuelve a poner a nuestro nombre. */
+	static void renewOldNotice( String repoFullName )
+	{
+		try
 		{
-			try
-			{
-				Map<String, String> userData = TokenStore.getSavedUserData();
-				tellOldVersions( repoFullName, userData.get( "token" ), userData.get( "nickname" ) );
-			}
-			catch( Exception noSession )
-			{
-				app.Log.event( "HOST_LOCK", "Sin sesion no se renueva el aviso de " + repoFullName, noSession );
-			}
-		}, OldVersionsLock.REFRESH_SECONDS, OldVersionsLock.REFRESH_SECONDS, TimeUnit.SECONDS );
+			Map<String, String> userData = TokenStore.getSavedUserData();
+			String token = userData.get( "token" );
+			String nickname = userData.get( "nickname" );
+			if( read( repoFullName, token, nickname ).mine() )
+				tellOldVersions( repoFullName, token, nickname );
+			else
+				stopKeepingOldVersionsOut();
+		}
+		catch( Exception renewalFailure )
+		{
+			app.Log.event( "HOST_LOCK", "No se pudo renovar el aviso para versiones viejas de " + repoFullName, renewalFailure );
+		}
 	}
 
 	private static synchronized void stopKeepingOldVersionsOut()
