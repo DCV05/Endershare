@@ -187,7 +187,7 @@ class WorldCopiesTest
 		write( "world/region/r.0.0.mca", "la casa" );
 		write( "world/region/r.7.7.mca", "borrada el martes" );
 		Files.createFile( server.resolve( ".git/index.lock" ) );
-		Files.writeString( server.resolve( ".git/endershare-going-back" ), "otro proceso\n" + tuesday.commit() + "\n" + monday.commit() + "\n" );
+		leftBy( null, tuesday, monday );
 
 		GitUtils.BackupPushResult next = GitUtils.commitAndPush( server, false, true );
 		assertTrue( next.success(), next.message() );
@@ -198,6 +198,150 @@ class WorldCopiesTest
 			assertFalse( Files.exists( world.resolve( "world/region/r.7.7.mca" ) ) );
 		}
 		assertFalse( Files.exists( server.resolve( ".git/endershare-going-back" ) ) );
+	}
+
+	/** Deshacer fallo en esta misma ventana: no se copia la mezcla, y se deshace en cuanto se puede. */
+	@Test
+	void aWorldLeftHalfwayIsNeitherCopiedNorStartedUntilItIsPutRight() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		write( "world/region/r.0.0.mca", "la casa" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		write( "world/region/r.0.0.mca", "la casa grande" );
+		WorldCopies.Copy tuesday = copy();
+		write( "world/region/r.0.0.mca", "la casa" );
+		leftBy( ProcessHandle.current(), tuesday, monday );
+		org.junit.jupiter.api.Assumptions.assumeTrue( server.resolve( "world/region" ).toFile().setWritable( false ) );
+		try
+		{
+			assertFalse( GitUtils.commitAndPush( server, false, true ).success() );
+			assertFalse( GitUtils.alignWithRemote( server ).ready() );
+			assertEquals( "la casa grande", Files.readString( downloaded().resolve( "world/region/r.0.0.mca" ) ) );
+		}
+		finally
+		{
+			server.resolve( "world/region" ).toFile().setWritable( true );
+		}
+
+		assertTrue( GitUtils.alignWithRemote( server ).ready() );
+		assertEquals( "la casa grande", Files.readString( server.resolve( "world/region/r.0.0.mca" ) ) );
+	}
+
+	/** Entre el corte y hoy se jugo con otro programa: deshacer no puede llevarse esa partida. */
+	@Test
+	void whatWasPlayedOnTopOfAnOldMarkIsKept() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		WorldCopies.Copy tuesday = copy();
+		write( "world/level.dat", "dos dias de partida" );
+		leftBy( null, tuesday, monday );
+
+		assertTrue( GitUtils.alignWithRemote( server ).ready() );
+
+		try (Git git = Git.open( server.toFile() ))
+		{
+			var kept = git.getRepository().getRefDatabase().getRefsByPrefix( WorldCopies.KEPT );
+			assertEquals( 1, kept.size() );
+			git.checkout().setStartPoint( kept.get( 0 ).getName() ).addPath( "world/level.dat" ).call();
+		}
+		assertEquals( "dos dias de partida", Files.readString( server.resolve( "world/level.dat" ) ) );
+	}
+
+	/** Y si ademas se copio, el mundo bueno es el de ahora: no se vuelve atras. */
+	@Test
+	void anOldMarkUndoesNothingOnceAnotherCopyWasMade() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		WorldCopies.Copy tuesday = copy();
+		write( "world/level.dat", "miercoles" );
+		copy();
+		leftBy( null, tuesday, monday );
+
+		assertTrue( GitUtils.alignWithRemote( server ).ready() );
+
+		assertEquals( "miercoles", Files.readString( server.resolve( "world/level.dat" ) ) );
+		assertFalse( Files.exists( server.resolve( ".git/endershare-going-back" ) ) );
+	}
+
+	@Test
+	void anotherWindowGoingBackIsLeftAlone() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		WorldCopies.Copy tuesday = copy();
+		write( "world/level.dat", "lo que escribe la otra ventana" );
+		Files.createFile( server.resolve( ".git/index.lock" ) );
+		// El proceso que lanzo las pruebas: vivo y distinto de este
+		leftBy( ProcessHandle.current().parent().orElseThrow(), tuesday, monday );
+
+		assertFalse( GitUtils.commitAndPush( server, false, true ).success() );
+		assertFalse( GitUtils.alignWithRemote( server ).ready() );
+
+		assertEquals( "lo que escribe la otra ventana", Files.readString( server.resolve( "world/level.dat" ) ) );
+		assertTrue( Files.exists( server.resolve( ".git/index.lock" ) ) );
+	}
+
+	/** El registro de quien rompe cada bloque ya no se copia, pero las copias viejas lo llevan. */
+	@Test
+	void whatIsNoLongerCopiedStaysAsItIsHere() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		write( "world/ledger.sqlite", "registro del lunes" );
+		assertTrue( GitUtils.ensureBackupIgnoreFile( server ) );
+		WorldCopies.Copy monday;
+		try (Git git = Git.open( server.toFile() ))
+		{
+			Files.deleteIfExists( server.resolve( ".git/info/exclude" ) );
+			Path ignore = server.resolve( ".gitignore" );
+			String rules = Files.exists( ignore ) ? Files.readString( ignore ) : "";
+			Files.deleteIfExists( ignore );
+			git.add().addFilepattern( "world" ).call();
+			String commit = git.commit().setMessage( "World backup 1/1" ).setAuthor( "h", "h@x" ).setCommitter( "h", "h@x" ).call().name();
+			monday = new WorldCopies.Copy( commit, Instant.now(), "host" );
+			git.rm().setCached( true ).addFilepattern( "world/ledger.sqlite" ).call();
+			git.commit().setMessage( "World backup 1/1" ).setAuthor( "h", "h@x" ).setCommitter( "h", "h@x" ).call();
+			Files.writeString( ignore, rules );
+		}
+		write( "world/level.dat", "martes" );
+		write( "world/ledger.sqlite", "registro de hoy" );
+		copy();
+
+		assertTrue( WorldCopies.goBackTo( server, monday ).success() );
+
+		assertEquals( "lunes", Files.readString( server.resolve( "world/level.dat" ) ) );
+		assertEquals( "registro de hoy", Files.readString( server.resolve( "world/ledger.sqlite" ) ) );
+	}
+
+	/** Descargado con otro programa y nunca arrancado aqui: sus ajustes no estaban protegidos. */
+	@Test
+	void theSettingsOfThisComputerAreNotUploaded() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		write( "server.properties", "server-port=25565" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		copy();
+		Path mine = temporaryDirectory.resolve( "mio" );
+		Git.cloneRepository().setURI( gitHub.toUri().toString() ).setDirectory( mine.toFile() ).call().close();
+		Files.writeString( mine.resolve( "server.properties" ), "server-port=25999" );
+
+		assertTrue( WorldCopies.goBackTo( mine, monday ).success() );
+
+		assertEquals( "server-port=25999", Files.readString( mine.resolve( "server.properties" ) ) );
+		assertEquals( "server-port=25565", Files.readString( downloaded().resolve( "server.properties" ) ) );
+	}
+
+	/** @param owner quien estaba volviendo, o {@code null} si ya no existe */
+	private void leftBy( ProcessHandle owner, WorldCopies.Copy from, WorldCopies.Copy to ) throws Exception
+	{
+		String run = owner == null ? "1 1970-01-01T00:00:01Z" : WorldCopies.runOf( owner );
+		Files.writeString( server.resolve( ".git/endershare-going-back" ), run + "\n" + from.commit() + "\n" + to.commit() + "\n" );
 	}
 
 	@Test

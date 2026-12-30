@@ -70,6 +70,17 @@ class WorldFileGuardTest
 		assertEquals( 2, WorldFileGuard.replaced().size() );
 	}
 
+	/** En un disco exFAT el fichero vacio cambia de numero al escribirle: no se puede saber si es otro. */
+	@Test
+	void anEmptyFileIsNotWatched() throws Exception
+	{
+		Path empty = write( "world/entities/r.0.0.mca" );
+		Files.write( empty, new byte[0] );
+		WorldFileGuard.remember( server );
+		Files.move( write( "otro-numero" ), empty, StandardCopyOption.REPLACE_EXISTING );
+		assertTrue( WorldFileGuard.replaced().isEmpty() );
+	}
+
 	@Test
 	void withTheWorldStoppedNobodyIsWatching() throws Exception
 	{

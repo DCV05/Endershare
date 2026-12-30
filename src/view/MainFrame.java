@@ -1773,6 +1773,8 @@ public final class MainFrame
 			showError( tr( "Another world is in use" ), tr( "Stop it, or wait for it to finish, before opening a different one." ) );
 			return;
 		}
+		if( serverOpenedDirectory == null || !candidate.getAbsoluteFile().equals( serverOpenedDirectory.getAbsoluteFile() ) )
+			WorldHealth.current().otherWorld();
 		serverOpenedDirectory = candidate;
 		lastAutomaticBackupAttempt = null;
 		actualServerPort = ForgeUtils.getServerPort( candidate.toPath() );
@@ -2104,6 +2106,8 @@ public final class MainFrame
 				if( GitUtils.pull( selectedServer ) )
 				{
 					syncState = "UP TO DATE";
+					// Con la de GitHub en el disco ya no hay dos mundos distintos
+					WorldHealth.current().settle( WorldHealth.Kind.NOT_THE_HOST );
 					forgetRepositoryCaches();
 					appendDashboardActivity( tr( "Latest copy downloaded" ) );
 					setDashboardPhase( Phase.OFFLINE, lazy( "You have the latest copy. You can start it." ) );
@@ -2128,6 +2132,7 @@ public final class MainFrame
 					if( snapshotBranch != null )
 					{
 						syncState = "UP TO DATE";
+						WorldHealth.current().settle( WorldHealth.Kind.NOT_THE_HOST );
 						forgetRepositoryCaches();
 						appendDashboardActivity( snapshotBranch.isEmpty()
 								? tr( "Latest copy downloaded" )
@@ -2479,13 +2484,15 @@ public final class MainFrame
 				setDashboardPhase( Phase.SYNCING, lazy( "Going back to the copy of {0}.", moment ) );
 				GitUtils.BackupPushResult gone = jgit.WorldCopies.goBackTo( server, copy );
 				// Solo se suelta si GitHub lo tiene todo: si no, otro lo abriria sobre el viejo
-				if( gone.success() || !GitUtils.hasLocalChanges( server ) && GitUtils.syncState( server ) == GitUtils.SyncState.UP_TO_DATE )
+				boolean isAllInGitHub = gone.success() || !GitUtils.hasLocalChanges( server ) && GitUtils.syncState( server ) == GitUtils.SyncState.UP_TO_DATE;
+				if( isAllInGitHub )
 					releaseAbandonedStart();
+				// «Failed» es lo que enseña el boton de reintentar, y al copiar bien se suelta el mundo
+				syncState = isAllInGitHub ? "UP TO DATE" : "FAILED";
 				copiesAskedMillis = 0;
 				forgetRepositoryCaches();
 				if( gone.success() )
 				{
-					syncState = "UP TO DATE";
 					appendDashboardActivity( tr( "The world is back to the copy of {0}", moment ) );
 					setDashboardPhase( Phase.OFFLINE, lazy( "The world is as it was {0}. You can start it.", moment ) );
 				}
@@ -2940,12 +2947,9 @@ public final class MainFrame
 	/** Nadie escribe ya en el mundo: se arregla lo que otro cambio por debajo y se deja de vigilar. */
 	private static void settleStoppedWorld()
 	{
-		int putBack = serverOpenedDirectory == null ? 0 : GitUtils.putBackChangedFiles( serverOpenedDirectory.toPath() );
-		app.WorldFileGuard.forget();
 		WorldHealth.current().worldClosed();
-		if( putBack > 0 )
-			WorldHealth.current().raise( WorldHealth.Kind.OTHER_COPY, WorldHealth.Severity.NOTICE, WorldHealth.Remedy.UNDERSTOOD,
-					() -> tr( "The {0} world files that another program had changed are back as in the last copy.", putBack ) );
+		if( serverOpenedDirectory != null )
+			GitUtils.settleChangedFiles( serverOpenedDirectory.toPath() );
 	}
 
 	/**

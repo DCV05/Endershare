@@ -1444,6 +1444,12 @@ public final class GitUtils
 		// fallos de red o exito. El cuerpo real tiene varios returns
 		try
 		{
+			if( repoDirectory != null && app.WorldFileGuard.isPending( repoDirectory ) )
+			{
+				app.Failure stillThere = settleChangedFiles( repoDirectory );
+				if( stillThere != null )
+					return new BackupPushResult( false, 0, notPutBack( stillThere ), stillThere );
+			}
 			BackupPushResult result = commitAndPushInternal( repoDirectory, isServerStopping, hostAuthority );
 			// Venga de donde venga la copia (jugando, al parar, al reintentar), si GitHub la
 			// tiene ya no hay nada que avisar de este mundo
@@ -1498,8 +1504,7 @@ public final class GitUtils
 		catch( Exception halfway )
 		{
 			app.Log.event( "GIT_BACKUP", "No se pudo deshacer una vuelta a mitad en " + repoDirectory, halfway );
-			app.Failure failure = app.Failure.of( halfway );
-			return new BackupPushResult( false, 0, (tr( "The copy could not be finished: {0}.", failure.what() ) + " " + failure.todo()).trim(), failure );
+			return new BackupPushResult( false, 0, WorldCopies.halfway( halfway ), app.Failure.of( halfway ) );
 		}
 		if( hasInterruptedRebase( repoDirectory ) )
 		{
@@ -2204,7 +2209,8 @@ public final class GitUtils
 				app.Log.event( "WORLD_GUARD", "Ficheros cambiados con el mundo abierto: " + replaced );
 				int count = replaced.size();
 				health.raise( app.WorldHealth.Kind.CHANGED_BELOW, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.STOP_WORLD,
-						() -> tr( "Another program has changed {0} world files. What you play in those places is not saved: the world has to be stopped and started again.", count ) );
+						() -> count == 1 ? tr( "Another program has changed a world file. What you play in that place is not saved: the world has to be stopped and started again." )
+						: tr( "Another program has changed {0} world files. What you play in those places is not saved: the world has to be stopped and started again.", count ) );
 				return false;
 			}
 			warnAboutLittleSpace();
@@ -2245,14 +2251,52 @@ public final class GitUtils
 	}
 
 	/**
+	 * Con el mundo ya parado, devuelve lo que otro programa cambió por debajo y lo
+	 * cuenta. Si no se puede, el mundo se queda sin copiar y con su aviso: la
+	 * siguiente copia lo intenta otra vez antes de subir nada.
+	 *
+	 * @return por qué no se ha podido, o {@code null} si está hecho
+	 */
+	public static app.Failure settleChangedFiles( Path server )
+	{
+		app.Failure result = null;
+		app.WorldHealth health = app.WorldHealth.current();
+		try
+		{
+			int putBack = putBackChangedFiles( server );
+			app.WorldFileGuard.forget();
+			health.settle( app.WorldHealth.Kind.CHANGED_BELOW );
+			if( putBack > 0 )
+				health.raise( app.WorldHealth.Kind.OTHER_COPY, app.WorldHealth.Severity.NOTICE, app.WorldHealth.Remedy.UNDERSTOOD,
+						() -> putBack == 1 ? tr( "The world file that another program had changed is back as in the last copy." )
+								: tr( "The {0} world files that another program had changed are back as in the last copy.", putBack ) );
+		}
+		catch( Exception failed )
+		{
+			app.Log.event( "WORLD_GUARD", "No se pudieron devolver los ficheros cambiados de " + server, failed );
+			app.Failure why = app.Failure.of( failed );
+			app.WorldFileGuard.leavePending( server );
+			health.raise( app.WorldHealth.Kind.CHANGED_BELOW, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.RETRY_COPY, () -> notPutBack( why ) );
+			result = why;
+		}
+		return result;
+	}
+
+	private static String notPutBack( app.Failure why )
+	{
+		return tr( "Another program changed files of this world and they could not be put back: {0}. It is not copied to GitHub until then.", why.what() );
+	}
+
+	/**
 	 * Con el mundo ya parado: los ficheros que otro programa cambió por debajo
 	 * vuelven a como estaban en la última copia. Lo que escribió el servidor en
 	 * ellos se fue con los borrados, y subir los de fuera taparía la última buena.
 	 * Los de fuera se guardan aparte, por si los puso alguien a propósito.
 	 *
 	 * @return cuántos han vuelto
+	 * @throws Exception si alguno no ha podido volver
 	 */
-	public static int putBackChangedFiles( Path server )
+	static int putBackChangedFiles( Path server ) throws Exception
 	{
 		int result = 0;
 		List<Path> replaced = app.WorldFileGuard.replaced();
@@ -2279,10 +2323,6 @@ public final class GitUtils
 				git.checkout().setStartPoint( "HEAD" ).addPaths( wanted ).call();
 			result = wanted.size();
 			app.Log.event( "WORLD_GUARD", "Vuelven a la ultima copia " + wanted + "; los que habia, en " + aside );
-		}
-		catch( Exception notPutBack )
-		{
-			app.Log.event( "WORLD_GUARD", "No se pudieron devolver los ficheros cambiados de " + server, notPutBack );
 		}
 		return result;
 	}
@@ -2628,6 +2668,20 @@ public final class GitUtils
 	 */
 	public static AlignmentResult alignWithRemote( Path repoPath )
 	{
+		try (Git git = Git.open( repoPath.toFile() ))
+		{
+			WorldCopies.finishInterrupted( git );
+		}
+		catch( org.eclipse.jgit.errors.RepositoryNotFoundException firstTime )
+		{
+			// Todavia no hay repositorio: no hay nada a medias
+		}
+		catch( Exception halfway )
+		{
+			// Ni se compara ni se arranca: en el disco hay medio mundo de cada
+			app.Log.event( "GIT_BACKUP", "No se pudo deshacer una vuelta a mitad en " + repoPath, halfway );
+			return AlignmentResult.blocked( SyncState.DIVERGED, WorldCopies.halfway( halfway ) );
+		}
 		SyncState state = syncState( repoPath );
 		AlignmentResult result;
 		do

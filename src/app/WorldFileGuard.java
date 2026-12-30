@@ -26,6 +26,7 @@ public final class WorldFileGuard
 {
 
 	private static final Map<Path, Object> known = new ConcurrentHashMap<>();
+	private static volatile Path owed = null;
 
 	private WorldFileGuard()
 	{
@@ -34,7 +35,7 @@ public final class WorldFileGuard
 	/** Justo antes de arrancar: estos son los ficheros que va a abrir el servidor. */
 	public static void remember( Path server )
 	{
-		known.clear();
+		forget();
 		for( Path file : regionFiles( server ) )
 		{
 			Object identity = identityOf( file );
@@ -46,6 +47,18 @@ public final class WorldFileGuard
 	public static void forget()
 	{
 		known.clear();
+		owed = null;
+	}
+
+	/** El mundo ya está parado, pero sus ficheros cambiados no se han podido devolver todavía. */
+	public static void leavePending( Path server )
+	{
+		owed = server;
+	}
+
+	public static boolean isPending( Path server )
+	{
+		return server.equals( owed );
 	}
 
 	/** Los que ya no son el fichero con el que se arrancó, sea porque es otro o porque no está. */
@@ -71,7 +84,7 @@ public final class WorldFileGuard
 			{
 				try (Stream<Path> files = Files.walk( world, 6 ))
 				{
-					files.filter( file -> file.toString().endsWith( ".mca" ) ).forEach( result::add );
+					files.filter( file -> file.toString().endsWith( ".mca" ) && hasContent( file ) ).forEach( result::add );
 				}
 			}
 		}
@@ -80,6 +93,12 @@ public final class WorldFileGuard
 			Log.event( "WORLD_GUARD", "No se pudieron apuntar los ficheros de " + server, unreadable );
 		}
 		return result;
+	}
+
+	/** En exFAT y FAT32 un fichero vacío no tiene número hasta que se escribe en él, y parecería otro. */
+	private static boolean hasContent( Path file )
+	{
+		return file.toFile().length() > 0;
 	}
 
 	private static Object identityOf( Path file )

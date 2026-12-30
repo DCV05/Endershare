@@ -305,7 +305,17 @@ class GitUtilsAutoSaveTest
 		Files.move( Files.writeString( server.resolve( "otro" ), "llegado de fuera" ), region, java.nio.file.StandardCopyOption.REPLACE_EXISTING );
 		try
 		{
-			assertTrue( GitUtils.putBackChangedFiles( server ) == 1 );
+			// Sin sitio donde guardar los de fuera no se pierden ni se suben: se queda el aviso
+			java.nio.file.Path aside = Files.createDirectories( temporaryDirectory.resolve( "data" ) ).resolve( "changed-files" );
+			Files.writeString( aside, "aqui no se puede crear una carpeta" );
+			assertTrue( GitUtils.settleChangedFiles( server ) != null );
+			assertFalse( GitUtils.commitAndPush( server, true, true ).success() );
+			assertTrue( app.WorldHealth.current().has( app.WorldHealth.Kind.CHANGED_BELOW ) );
+			assertTrue( "llegado de fuera".equals( Files.readString( region ) ) );
+			Files.delete( aside );
+
+			assertTrue( GitUtils.settleChangedFiles( server ) == null );
+			assertFalse( app.WorldHealth.current().has( app.WorldHealth.Kind.CHANGED_BELOW ) );
 			assertTrue( "la ultima copia buena".equals( Files.readString( region ) ) );
 			try (java.util.stream.Stream<java.nio.file.Path> kept = Files.walk( temporaryDirectory.resolve( "data/changed-files" ) ))
 			{

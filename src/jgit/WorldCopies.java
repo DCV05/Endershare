@@ -16,12 +16,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ObjectInserter;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
@@ -181,7 +186,15 @@ public final class WorldCopies
 
 	/** Deja dicho en la carpeta, antes de tocarla, qué se estaba haciendo y cómo deshacerlo. */
 	private static final String MARK = "endershare-going-back";
-	private static final String THIS_RUN = ProcessHandle.current().pid() + " " + ProcessHandle.current().info().startInstant().orElse( Instant.EPOCH );
+	static final String KEPT = "refs/endershare/before-undo-";
+	/** Las que están en marcha ahora mismo en esta ventana, por carpeta de Git. */
+	private static final Set<Path> GOING = ConcurrentHashMap.newKeySet();
+
+	/** Con la hora de arranque: el sistema reutiliza los números de los procesos muertos. */
+	static String runOf( ProcessHandle process )
+	{
+		return process.pid() + " " + process.info().startInstant().orElse( Instant.EPOCH );
+	}
 
 	/**
 	 * Pone el mundo de una copia encima de la última y lo sube. Quien llama tiene
@@ -193,6 +206,10 @@ public final class WorldCopies
 	 */
 	public static GitUtils.BackupPushResult goBackTo( Path server, Copy copy )
 	{
+		// Un mundo descargado con otro programa llega aqui sin proteger, y la copia de abajo
+		// subiria el puerto y la memoria de este ordenador
+		if( !GitUtils.protectMachineLocalFiles( server ) )
+			return new GitUtils.BackupPushResult( false, 0, tr( "Local-only files could not be protected before the backup." ) );
 		GitUtils.BackupPushResult saved = GitUtils.commitAndPush( server, false, true );
 		if( !saved.success() )
 			return new GitUtils.BackupPushResult( false, 0, tr( "First the world of now has to be copied, and it could not be. {0}", saved.message() ), saved.failure() );
@@ -205,11 +222,13 @@ public final class WorldCopies
 			Repository repo  = git.getRepository();
 			ObjectId head    = repo.resolve( "HEAD" );
 			RevCommit target = fetched( git, credentials, copy.commit() );
-			Path mark        = repo.getDirectory().toPath().resolve( MARK );
-			Files.writeString( mark, THIS_RUN + "\n" + head.name() + "\n" + target.name() + "\n" );
+			Path gitFolder   = repo.getDirectory().toPath();
+			Path mark        = gitFolder.resolve( MARK );
 			result = null;
+			GOING.add( gitFolder );
 			try
 			{
+				Files.writeString( mark, runOf( ProcessHandle.current() ) + "\n" + head.name() + "\n" + target.name() + "\n" );
 				putWorldBack( git, target );
 				git.commit().setAuthor( user.get( "nickname" ), user.get( "email" ) ).setCommitter( user.get( "nickname" ), user.get( "email" ) )
 						.setMessage( RETURN + "the copy of " + copy.at() + " (" + copy.commit().substring( 0, 7 ) + ")" ).call();
@@ -217,53 +236,159 @@ public final class WorldCopies
 			}
 			finally
 			{
-				if( result == null || !result.success() )
-					undo( git, head, target );
-				Files.deleteIfExists( mark );
+				try
+				{
+					// Si deshacer falla, la marca se queda: nadie copia ni arranca esta carpeta
+					// hasta que se consiga
+					if( result == null || !result.success() )
+						undo( git, head, target );
+					Files.deleteIfExists( mark );
+				}
+				catch( Exception stillHalfway )
+				{
+					app.Log.event( "GIT_BACKUP", "La vuelta a " + copy + " se queda a mitad", stillHalfway );
+					result = new GitUtils.BackupPushResult( false, 0, halfway( stillHalfway ), app.Failure.of( stillHalfway ) );
+				}
+				finally
+				{
+					GOING.remove( gitFolder );
+				}
 			}
 		}
 		catch( Exception goingBackFailed )
 		{
 			app.Log.event( "GIT_BACKUP", "No se pudo volver a la copia " + copy, goingBackFailed );
 			app.Failure failure = app.Failure.of( goingBackFailed );
-			result = new GitUtils.BackupPushResult( false, 0, tr( "It could not go back: {0}. The world is as it was.", failure.what() ), failure );
+			String told = isHalfway( server ) ? halfway( goingBackFailed ) : tr( "It could not go back: {0}. The world is as it was.", failure.what() );
+			result = new GitUtils.BackupPushResult( false, 0, told, failure );
 		}
 		return result;
 	}
 
+	private static boolean isHalfway( Path server )
+	{
+		return Files.exists( server.resolve( ".git" ).resolve( MARK ) );
+	}
+
+	/** Otra ventana, u otro hilo de esta, tiene la carpeta a medio cambiar. */
+	private static final class StillGoingBack extends IOException
+	{
+	}
+
+	/** Lo que hay que leer cuando la carpeta sigue siendo la mezcla de dos mundos. */
+	static String halfway( Exception why )
+	{
+		return why instanceof StillGoingBack ? tr( "This world is going back to another copy right now. Wait for it to finish." )
+				: tr( "This world was left half way to another copy, and it could not be put right: {0}. Try again.", app.Failure.of( why ).what() );
+	}
+
 	/**
-	 * Si la aplicación murió a mitad de una vuelta, la deshace. Lo llama todo lo
-	 * que compara o copia una carpeta: lo que hay en el disco es la mezcla de dos
-	 * mundos, y nadie puede tomarlo por el de ahora.
+	 * Si una vuelta se quedó a mitad, la deshace. Lo llama todo lo que compara o
+	 * copia una carpeta: lo que hay en el disco es la mezcla de dos mundos, y nadie
+	 * puede tomarlo por el de ahora. Si no se puede deshacer, falla, y quien llama
+	 * no sigue.
 	 */
 	static void finishInterrupted( Git git ) throws IOException, GitAPIException
 	{
 		Repository repo = git.getRepository();
-		Path mark       = repo.getDirectory().toPath().resolve( MARK );
+		Path gitFolder  = repo.getDirectory().toPath();
+		Path mark       = gitFolder.resolve( MARK );
 		if( !Files.exists( mark ) )
 			return;
+		if( GOING.contains( gitFolder ) )
+			throw new StillGoingBack();
 		List<String> lines = Files.readAllLines( mark );
-		// La de ahora mismo no está interrumpida: sigue en otro hilo
-		if( lines.size() >= 3 && lines.get( 0 ).equals( THIS_RUN ) )
-			return;
 		if( lines.size() >= 3 )
 		{
+			String owner  = lines.get( 0 );
+			boolean isOurs = owner.equals( runOf( ProcessHandle.current() ) );
+			if( !isOurs && isAlive( owner ) )
+				throw new StillGoingBack();
 			// Quien puso ese cerrojo es el proceso que murió: no hay que esperar a que caduque
-			Files.deleteIfExists( repo.getDirectory().toPath().resolve( "index.lock" ) );
-			try (RevWalk walk = new RevWalk( repo ))
+			if( !isOurs )
+				Files.deleteIfExists( gitFolder.resolve( "index.lock" ) );
+			ObjectId head = ObjectId.fromString( lines.get( 1 ) );
+			if( isStillThere( repo, head ) )
 			{
-				undo( git, ObjectId.fromString( lines.get( 1 ) ), walk.parseCommit( ObjectId.fromString( lines.get( 2 ) ) ) );
+				keepWhatIsOnDisk( git );
+				undo( git, head, commitOrNull( repo, ObjectId.fromString( lines.get( 2 ) ) ) );
+				app.Log.event( "GIT_BACKUP", "Una vuelta a otra copia se quedo a mitad en " + gitFolder + ": deshecha" );
 			}
-			app.Log.event( "GIT_BACKUP", "Una vuelta a otra copia se quedo a mitad en " + repo.getDirectory() + ": deshecha" );
+			else
+				app.Log.event( "GIT_BACKUP", "Marca de una vuelta antigua en " + gitFolder + ": ya se ha copiado encima, no se deshace nada" );
 		}
 		Files.deleteIfExists( mark );
 	}
 
-	/** Todo como en {@code head}, y fuera lo que solo existía en la copia a la que se iba. */
+	private static boolean isAlive( String run )
+	{
+		return ProcessHandle.of( Long.parseLong( run.substring( 0, run.indexOf( ' ' ) ) ) )
+				.filter( process -> process.isAlive() && runOf( process ).equals( run ) ).isPresent();
+	}
+
+	/** Si después de la vuelta cortada se hizo otra copia, deshacer sería borrarla. */
+	private static boolean isStillThere( Repository repo, ObjectId head ) throws IOException
+	{
+		try (RevWalk walk = new RevWalk( repo ))
+		{
+			RevCommit now = walk.parseCommit( repo.resolve( "HEAD" ) );
+			return now.equals( head ) || now.getFullMessage().startsWith( RETURN ) && now.getParentCount() == 1 && now.getParent( 0 ).equals( head );
+		}
+	}
+
+	private static RevCommit commitOrNull( Repository repo, ObjectId id ) throws IOException
+	{
+		try (RevWalk walk = new RevWalk( repo ))
+		{
+			return walk.parseCommit( id );
+		}
+		catch( org.eclipse.jgit.errors.MissingObjectException gone )
+		{
+			return null;
+		}
+	}
+
+	/**
+	 * Entre la marca y hoy alguien ha podido jugar en esta carpeta con otro
+	 * programa. Lo que haya queda en una referencia de este ordenador antes de
+	 * deshacer.
+	 */
+	private static void keepWhatIsOnDisk( Git git ) throws IOException, GitAPIException
+	{
+		Repository repo = git.getRepository();
+		git.add().addFilepattern( "." ).call();
+		git.add().setUpdate( true ).addFilepattern( "." ).call();
+		try (ObjectInserter objects = repo.newObjectInserter())
+		{
+			PersonIdent author   = new PersonIdent( "Endershare", "endershare@localhost" );
+			CommitBuilder commit = new CommitBuilder();
+			commit.setTreeId( repo.readDirCache().writeTree( objects ) );
+			commit.setParentId( repo.resolve( "HEAD" ) );
+			commit.setAuthor( author );
+			commit.setCommitter( author );
+			commit.setMessage( "Before undoing a return cut half way" );
+			ObjectId kept = objects.insert( commit );
+			objects.flush();
+			RefUpdate ref = repo.updateRef( KEPT + System.currentTimeMillis() );
+			ref.setNewObjectId( kept );
+			RefUpdate.Result written = ref.update();
+			if( written != RefUpdate.Result.NEW )
+				throw new IOException( "Ref not written: " + written );
+			app.Log.event( "GIT_BACKUP", "Lo que habia en el disco queda en " + ref.getName() );
+		}
+	}
+
+	/**
+	 * Todo como en {@code head}, y fuera lo que solo existía en la copia a la que se iba.
+	 *
+	 * @param target esa copia, o {@code null} si ya no está en este ordenador
+	 */
 	private static void undo( Git git, ObjectId head, RevCommit target ) throws IOException, GitAPIException
 	{
 		Repository repo = git.getRepository();
 		git.reset().setMode( org.eclipse.jgit.api.ResetCommand.ResetType.HARD ).setRef( head.name() ).call();
+		if( target == null )
+			return;
 		try (RevWalk walk = new RevWalk( repo ))
 		{
 			for( String path : differences( repo, walk.parseCommit( head ), target ).onlyInTarget() )
@@ -333,7 +458,9 @@ public final class WorldCopies
 			while( files.next() )
 			{
 				String path = files.getPathString();
-				if( worlds.stream().noneMatch( world -> path.startsWith( world + "/" ) ) )
+				// Las copias de antes llevan dentro ficheros que ya no se copian, como el registro
+				// de quien rompe cada bloque: el de este ordenador no esta en ningun otro sitio
+				if( worlds.stream().noneMatch( world -> path.startsWith( world + "/" ) ) || GitBackupPreflight.isRuntimeOnly( Path.of( path ) ) )
 					continue;
 				if( files.getRawMode( 1 ) == 0 )
 					result.onlyNow().add( path );

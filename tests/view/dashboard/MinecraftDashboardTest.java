@@ -246,6 +246,13 @@ class MinecraftDashboardTest
 		click( dashboard, "Go back" );
 		assertTrue( asked.contains( "goBackTo:abc" ) );
 
+		// Lo de otro ordenador subido despues de la ultima mia: se ofrece, y la de ahora no
+		jgit.WorldCopies.Copy aside = new jgit.WorldCopies.Copy( "aside", java.time.Instant.now(), "GusanoFurioso", jgit.WorldCopies.Origin.ASIDE );
+		SwingUtilities.invokeAndWait( () -> dashboard.showCopies( List.of( aside, newest, copy ), "" ) );
+		assertTrue( visibleText( dashboard ).contains( "GusanoFurioso" ) );
+		click( dashboard, "Go back" );
+		assertTrue( asked.contains( "goBackTo:aside" ) && !asked.contains( "goBackTo:now" ), asked.toString() );
+
 		SwingUtilities.invokeAndWait( () -> dashboard.showCopies( List.of(), "They could not be read: GitHub is not answering." ) );
 		assertTrue( visibleText( dashboard ).contains( "GitHub is not answering" ) );
 	}

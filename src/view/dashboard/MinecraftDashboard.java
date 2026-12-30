@@ -1018,8 +1018,15 @@ public final class MinecraftDashboard extends JPanel
 	/** @param problem por que no hay lista, o vacio */
 	public void showCopies( List<WorldCopies.Copy> found, String problem )
 	{
-		// La mas nueva es el mundo de ahora: volver a ella no cambiaria nada
-		copies        = found == null || found.isEmpty() ? found : List.copyOf( found.subList( 1, found.size() ) );
+		copies = found;
+		if( found != null )
+		{
+			// La mas nueva es el mundo de ahora: volver a ella no cambiaria nada. Lo que quedo
+			// aparte no es el de ahora, aunque sea lo ultimo que se subio
+			List<WorldCopies.Copy> earlier = new java.util.ArrayList<>( found );
+			found.stream().filter( copy -> copy.origin() != WorldCopies.Origin.ASIDE ).findFirst().ifPresent( earlier::remove );
+			copies = List.copyOf( earlier );
+		}
 		copiesProblem = problem;
 		updateCopies();
 	}

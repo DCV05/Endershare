@@ -1,4 +1,9 @@
 {
+	"The world file that another program had changed is back as in the last copy.": "El fichero del mundo que había cambiado otro programa ha vuelto a como estaba en la última copia.",
+	"Another program has changed a world file. What you play in that place is not saved: the world has to be stopped and started again.": "Otro programa ha cambiado un fichero del mundo. Lo que juegues en esa zona no se guarda: hay que parar el mundo y volver a arrancarlo.",
+	"This world is going back to another copy right now. Wait for it to finish.": "Este mundo está volviendo a otra copia ahora mismo. Espera a que termine.",
+	"This world was left half way to another copy, and it could not be put right: {0}. Try again.": "Este mundo se quedó a mitad de volver a otra copia y no se ha podido arreglar: {0}. Vuelve a intentarlo.",
+	"Another program changed files of this world and they could not be put back: {0}. It is not copied to GitHub until then.": "Otro programa cambió ficheros de este mundo y no se han podido devolver: {0}. Hasta entonces no se copia en GitHub.",
 	"Not copied since {0}: {1}.": "Sin copia desde {0}: {1}.",
 	"{0} today": "las {0}",
 	"there is no internet connection": "no hay conexión a internet",

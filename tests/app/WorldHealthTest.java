@@ -98,6 +98,15 @@ class WorldHealthTest
 	}
 
 	@Test
+	void anotherWorldStartsWithoutTheNoticesOfTheLastOne()
+	{
+		health.copyFailed( Failure.SESSION_EXPIRED );
+		health.raise( Kind.NOT_THE_HOST, Severity.SERIOUS, Remedy.STOP_WORLD, () -> "de otro" );
+		health.otherWorld();
+		assertTrue( health.lines().isEmpty(), health.lines().toString() );
+	}
+
+	@Test
 	void whatDoesNotFitSaysWhichFile()
 	{
 		health.copyFailed( Failure.DOES_NOT_FIT, "world/mapa.zip pasa de 100 MiB." );

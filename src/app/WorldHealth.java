@@ -128,6 +128,18 @@ public final class WorldHealth
 	}
 
 	/** Con el mundo parado no queda copia pendiente ni ficheros abiertos que vigilar. */
+	/** Se abre otra carpeta: lo de la anterior no es de esta. */
+	public void otherWorld()
+	{
+		synchronized( this )
+		{
+			raised.clear();
+			announced.clear();
+			copies = new Copies( null, null, null, null );
+		}
+		tell();
+	}
+
 	public void worldClosed()
 	{
 		synchronized( this )
