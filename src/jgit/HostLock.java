@@ -12,6 +12,9 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -37,6 +40,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *
  * <p>El fichero es ademas la marca de "este repo es un mundo Endershare": el
  * descubrimiento de mundos lo busca por nombre.</p>
+ *
+ * <p>Las versiones hasta la 1.8.5 no conocen este fichero: para que ellas y las
+ * de ahora se vean, cada paso se da tambien en {@link OldVersionsLock}.</p>
  */
 public final class HostLock
 {
@@ -183,6 +189,14 @@ public final class HostLock
 					result = new AcquireResult( false, true, !current.reachable(), refusalMessage( current ) );
 					break;
 				}
+				// Quien usa una version vieja deja su aviso en otro sitio. No se le releva:
+				// su plazo caduca solo en un cuarto de hora si de verdad ya no esta
+				OldVersionsLock.Held oldHost = OldVersionsLock.read( repoFullName, token );
+				if( oldHost.blocks( nickname ) )
+				{
+					result = new AcquireResult( false, true, false, oldVersionMessage( oldHost ) );
+					break;
+				}
 
 				int statusCode = writeLock( repoFullName, token,
 						lockJson( nickname, Instant.now(), publishedDetails, current.wantsToPlay() ),
@@ -196,6 +210,19 @@ public final class HostLock
 						how = tr( "Resumed your own hosting session." );
 					else
 						how = tr( "You now have the world open instead of {0}, who was not answering.", current.hostNickname() );
+					OldVersionsLock.Held faster = tellOldVersions( repoFullName, token, nickname );
+					if( faster != null )
+					{
+						// Una version vieja lo ha abierto entre la lectura y la escritura: se
+						// suelta lo nuestro, porque ella no va a enterarse
+						Status claimed = read( repoFullName, token, nickname );
+						if( claimed.mine() )
+							writeLock( repoFullName, token, lockJson( null, null, HostDetails.empty(), claimed.wantsToPlay() ),
+									claimed.contentSha(), "Endershare: world is free to host" );
+						result = new AcquireResult( false, true, false, oldVersionMessage( faster ) );
+						break;
+					}
+					keepOldVersionsOut( repoFullName );
 					result = new AcquireResult( true, false, false, how );
 					break;
 				}
@@ -233,6 +260,7 @@ public final class HostLock
 	public static boolean release( String repoFullName )
 	{
 		boolean result;
+		stopKeepingOldVersionsOut();
 		do
 		{
 			try
@@ -256,6 +284,8 @@ public final class HostLock
 				int statusCode = writeLock( repoFullName, token, lockJson( null, null, HostDetails.empty(), List.of() ),
 						current.contentSha(), "Endershare: world is free to host" );
 				result = statusCode == 200 || statusCode == 201;
+				if( result )
+					takeOldNoticeAway( repoFullName, token, nickname );
 			}
 			catch( Exception releaseFailure )
 			{
@@ -303,7 +333,109 @@ public final class HostLock
 		return result;
 	}
 
-	// ---- FASE 3 — Lectura y prueba de vida ---------------------------------
+	// ---- FASE 3 — Que las versiones viejas tambien se enteren ---------------
+
+	private static ScheduledExecutorService oldVersionsRefresher;
+
+	/**
+	 * Deja nuestro aviso donde lo leen las versiones viejas.
+	 *
+	 * @return quien se ha adelantado con una de ellas, o {@code null} si nadie
+	 */
+	private static OldVersionsLock.Held tellOldVersions( String repoFullName, String token, String nickname )
+	{
+		OldVersionsLock.Held result = null;
+		try
+		{
+			if( !OldVersionsLock.hold( repoFullName, token, nickname, publishedDetails ) )
+			{
+				OldVersionsLock.Held current = OldVersionsLock.read( repoFullName, token );
+				if( current.blocks( nickname ) )
+					result = current;
+				else
+					app.Log.event( "HOST_LOCK", "Las versiones viejas no veran abierto " + repoFullName + " hasta el siguiente aviso" );
+			}
+		}
+		catch( Exception noticeFailure )
+		{
+			// El candado de verdad ya es nuestro: esto se repite en la siguiente renovacion
+			app.Log.event( "HOST_LOCK", "No se pudo avisar a las versiones viejas de " + repoFullName, noticeFailure );
+		}
+		return result;
+	}
+
+	private static void takeOldNoticeAway( String repoFullName, String token, String nickname )
+	{
+		try
+		{
+			OldVersionsLock.release( repoFullName, token, nickname );
+		}
+		catch( Exception noticeFailure )
+		{
+			// El mundo ya esta libre; a las versiones viejas se les caduca solo
+			app.Log.event( "HOST_LOCK", "No se pudo retirar el aviso para versiones viejas de " + repoFullName, noticeFailure );
+		}
+	}
+
+	/** El aviso viejo caduca: mientras el mundo este abierto se renueva cada hora. */
+	private static synchronized void keepOldVersionsOut( String repoFullName )
+	{
+		stopKeepingOldVersionsOut();
+		oldVersionsRefresher = Executors.newSingleThreadScheduledExecutor( work ->
+		{
+			Thread refresher = new Thread( work, "endershare-old-versions-notice" );
+			refresher.setDaemon( true );
+			return refresher;
+		} );
+		oldVersionsRefresher.scheduleWithFixedDelay( () -> renewOldNotice( repoFullName ),
+				OldVersionsLock.REFRESH_SECONDS, OldVersionsLock.REFRESH_SECONDS, TimeUnit.SECONDS );
+	}
+
+	/** Una renovacion. Si el mundo ya no es nuestro, porque otro nos ha relevado, no se vuelve a poner a nuestro nombre. */
+	static void renewOldNotice( String repoFullName )
+	{
+		try
+		{
+			Map<String, String> userData = TokenStore.getSavedUserData();
+			String token = userData.get( "token" );
+			String nickname = userData.get( "nickname" );
+			if( read( repoFullName, token, nickname ).mine() )
+				tellOldVersions( repoFullName, token, nickname );
+			else
+				stopKeepingOldVersionsOut();
+		}
+		catch( Exception renewalFailure )
+		{
+			app.Log.event( "HOST_LOCK", "No se pudo renovar el aviso para versiones viejas de " + repoFullName, renewalFailure );
+		}
+	}
+
+	private static synchronized void stopKeepingOldVersionsOut()
+	{
+		if( oldVersionsRefresher != null )
+			oldVersionsRefresher.shutdownNow();
+		oldVersionsRefresher = null;
+	}
+
+	/** Lo que se ensena de un mundo que tiene abierto alguien con una version vieja. */
+	private static Status seenThroughOldVersions( Status current, String repoFullName, String token, String nickname ) throws Exception
+	{
+		Status result = current;
+		if( !current.locked() )
+		{
+			OldVersionsLock.Held oldHost = OldVersionsLock.read( repoFullName, token );
+			if( oldHost.blocks( nickname ) )
+			{
+				String address = oldHost.details().tunnelAddress();
+				boolean answers = address != null && !address.isBlank() && pinger.apply( address ).reachable();
+				result = new Status( true, false, false, answers, oldHost.host(), oldHost.since(), current.contentSha(),
+						oldHost.details(), current.wantsToPlay() );
+			}
+		}
+		return result;
+	}
+
+	// ---- FASE 4 — Lectura y prueba de vida ---------------------------------
 
 	/** Estado del candado para la interfaz, nunca para decidir si se hostea. */
 	public static Status readStatus( String repoFullName )
@@ -312,7 +444,9 @@ public final class HostLock
 		try
 		{
 			Map<String, String> userData = TokenStore.getSavedUserData();
-			result = read( repoFullName, userData.get( "token" ), userData.get( "nickname" ) );
+			String token = userData.get( "token" );
+			String nickname = userData.get( "nickname" );
+			result = seenThroughOldVersions( read( repoFullName, token, nickname ), repoFullName, token, nickname );
 		}
 		catch( Exception readFailure )
 		{
@@ -391,7 +525,7 @@ public final class HostLock
 		return Duration.between( mark.firstFailure(), now ).getSeconds();
 	}
 
-	// ---- FASE 4 — Formato del fichero --------------------------------------
+	// ---- FASE 5 — Formato del fichero --------------------------------------
 
 	private static int writeLock( String repoFullName, String token, ObjectNode lock, String expectedSha,
 			String commitMessage ) throws Exception
@@ -478,7 +612,7 @@ public final class HostLock
 		return result;
 	}
 
-	// ---- FASE 5 — Mensajes y URLs ------------------------------------------
+	// ---- FASE 6 — Mensajes y URLs ------------------------------------------
 
 	private static String refusalMessage( Status status )
 	{
@@ -489,6 +623,11 @@ public final class HostLock
 		return address == null || address.isBlank()
 				? tr( "{0} has it open since {1}.", status.hostNickname(), since )
 				: tr( "{0} has it open since {1}. You can go in at {2}.", status.hostNickname(), since, address );
+	}
+
+	private static String oldVersionMessage( OldVersionsLock.Held oldHost )
+	{
+		return tr( "{0} has it open with an old version of Endershare. Ask them to close it and install the latest one.", oldHost.host() );
 	}
 
 	private static String contentsUrl( String repoFullName )

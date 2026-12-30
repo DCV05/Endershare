@@ -24,7 +24,7 @@ import java.util.Properties;
 public final class UpdateChecker
 {
 
-	static final String DEFAULT_RELEASES_REPO = "DCV05/Peer_To_Peer_Minecraft_Server_System";
+	static final String DEFAULT_RELEASES_REPO = "DCV05/Endershare";
 	static final String DEFAULT_VERSION = "0.0.0";
 	/** Canal de las compilaciones publicas: solo ve releases definitivas. */
 	public static final String STABLE_CHANNEL = "stable";
@@ -37,6 +37,7 @@ public final class UpdateChecker
 	private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds( 20 );
 	private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 	private static volatile Properties buildProperties = null;
+	private static volatile String lastFailure = null;
 
 	public record ReleaseInfo( String version, String pageUrl, String downloadUrl )
 	{
@@ -127,7 +128,13 @@ public final class UpdateChecker
 		{
 			do
 			{
-				HttpClient client = HttpClient.newBuilder().connectTimeout( REQUEST_TIMEOUT ).build();
+				// GitHub contesta 301 cuando un repositorio cambia de nombre, y este cliente
+				// no lo sigue si no se le pide: de agosto a diciembre ninguna version
+				// ofrecio la siguiente, y nadie se entero
+				HttpClient client = HttpClient.newBuilder()
+						.connectTimeout( REQUEST_TIMEOUT )
+						.followRedirects( HttpClient.Redirect.NORMAL )
+						.build();
 				// El canal estable pide /latest, que GitHub define como la ultima
 				// release NO preliminar: por construccion no puede ver una de dev.
 				// El canal dev pide la lista y se queda con las preliminares.
@@ -147,7 +154,10 @@ public final class UpdateChecker
 
 				HttpResponse<String> response = client.send( request, HttpResponse.BodyHandlers.ofString() );
 				if( response.statusCode() != 200 )
+				{
+					noteFailure( "GitHub contesta " + response.statusCode() + " al buscar versiones en " + releasesRepo() );
 					break;
+				}
 
 				JsonNode payload = JSON_MAPPER.readTree( response.body() );
 				JsonNode release = isDevChannel() ? newestPreRelease( payload ) : payload;
@@ -193,6 +203,14 @@ public final class UpdateChecker
 			// Sin sesion abierta: se consulta la API de forma anonima
 		}
 		return result;
+	}
+
+	/** El chequeo se repite cada minuto: cada motivo se apunta una vez, no cada vez. */
+	private static void noteFailure( String reason )
+	{
+		if( !reason.equals( lastFailure ) )
+			Log.event( "UPDATER", reason );
+		lastFailure = reason;
 	}
 
 	/** Picks the release asset that installs best on this platform, falling back to the portable jar. */

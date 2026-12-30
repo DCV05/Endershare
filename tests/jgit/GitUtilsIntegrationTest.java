@@ -177,10 +177,10 @@ class GitUtilsIntegrationTest
 
 		assertTrue( TokenStore.saveUserData( "guest", "guest@example.test", "guest-local-token" ) );
 		assertTrue( GitUtils.setLocalIdentity( hostB ) );
+		// Antes de hospedar se baja lo ultimo, y desde ahi su copia entra
+		assertTrue( GitUtils.pull( hostB ) );
 		Files.writeString( hostB.resolve( "host-b.txt" ), "pending local commit\n" );
 		MainFrame.serverOpenedDirectory = hostB.toFile();
-		// El remoto va por delante (hostA ya subio world-v4): el push del backup se
-		// auto-recupera con fetch + rebase + reintento en la misma llamada
 		assertTrue( GitUtils.autoCommitAndPush( false ) );
 		assertEquals( "world-v4\n", Files.readString( hostB.resolve( "world.txt" ) ) );
 
@@ -356,7 +356,7 @@ class GitUtilsIntegrationTest
 	}
 
 	@Test
-	void keepsTheTreeCleanSoTheRecoveryRebaseCanRun() throws Exception
+	void trackedRuntimeFilesDoNotKeepTheTreeDirty() throws Exception
 	{
 		Path server = Files.createDirectories( temporaryDirectory.resolve( "runtime-server" ) );
 		Path renderTile = Files.createDirectories( server.resolve( "bluemap/web/maps/overworld" ) ).resolve( "tile.json" );
@@ -365,7 +365,7 @@ class GitUtilsIntegrationTest
 		try (Git git = Git.init().setDirectory( server.toFile() ).call())
 		{
 			// El mapa quedo trackeado ANTES de excluirlo del backup: es el caso real
-			// que dejaba el arbol sucio para siempre y mataba todo rebase
+			// que dejaba el arbol sucio para siempre
 			git.add().addFilepattern( "." ).call();
 			git.commit().setMessage( "initial" )
 					.setAuthor( "hoster", "hoster@example.test" )
@@ -385,39 +385,5 @@ class GitUtilsIntegrationTest
 			assertTrue( git.status().call().isClean() );
 		}
 		assertEquals( "render-v2-tras-un-render", Files.readString( renderTile ) );
-	}
-
-	@Test
-	void commitsWhatTheServerWroteDuringTheBackupBeforeRebasing() throws Exception
-	{
-		Path server = Files.createDirectories( temporaryDirectory.resolve( "busy-server" ) );
-		Files.writeString( server.resolve( "world.txt" ), "world-v1" );
-		try (Git git = Git.init().setDirectory( server.toFile() ).call())
-		{
-			git.add().addFilepattern( "." ).call();
-			git.commit().setMessage( "initial" )
-					.setAuthor( "hoster", "hoster@example.test" )
-					.setCommitter( "hoster", "hoster@example.test" ).call();
-
-			// El servidor sigue jugando mientras se respalda: region nueva y cambio
-			Files.writeString( server.resolve( "world.txt" ), "world-v2" );
-			Files.writeString( server.resolve( "r.0.0.mca" ), "region-nueva" );
-
-			assertNull( GitUtils.commitChangesWrittenDuringBackup( git ) );
-			assertTrue( git.status().call().isClean() );
-			assertTrue( GitUtils.commitChangesWrittenDuringBackup( git ) == null );
-		}
-	}
-
-	@Test
-	void explainsTheRebaseFailureWithoutGitJargonAndSaysTheWorldIsSafe()
-	{
-		String uncommitted = GitUtils.explainRebaseFailure( org.eclipse.jgit.api.RebaseResult.Status.UNCOMMITTED_CHANGES );
-		assertTrue( uncommitted.contains( "Your world is safe on this machine" ) );
-		assertTrue( uncommitted.contains( "download the latest copy" ) );
-		// El estado tecnico sobrevive para poder depurar con una captura
-		assertTrue( uncommitted.contains( "UNCOMMITTED_CHANGES" ) );
-		assertTrue( GitUtils.explainRebaseFailure( org.eclipse.jgit.api.RebaseResult.Status.CONFLICTS )
-				.contains( "changed the same files" ) );
 	}
 }

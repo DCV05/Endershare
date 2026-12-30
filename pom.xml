@@ -2,12 +2,12 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>Peer_To_Peer_Minecraft_Server_System</groupId>
   <artifactId>Endershare</artifactId>
-  <version>1.11.0</version>
+  <version>1.12.0</version>
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <!-- Repo de GitHub cuyas releases consulta el update checker; cada fork pone el suyo al compilar -->
-    <endershare.releasesRepo>DCV05/Peer_To_Peer_Minecraft_Server_System</endershare.releasesRepo>
+    <endershare.releasesRepo>DCV05/Endershare</endershare.releasesRepo>
     <!-- Canal de actualizaciones de esta compilacion: stable (main) o dev.
          Cada instalacion solo ve las releases de SU canal, para que una prueba
          de dev no acabe instalada en el ordenador de alguien que quiere estable -->
