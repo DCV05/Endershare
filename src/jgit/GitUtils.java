@@ -1684,8 +1684,7 @@ public final class GitUtils
 		if( host != null && !host.equalsIgnoreCase( myNickname ) )
 		{
 			String mine = OTHER_COPY_PREFIX + branchSafe( myNickname ) + "-" + LocalDate.now();
-			git.push().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS )
-					.setRefSpecs( new org.eclipse.jgit.transport.RefSpec( "HEAD:refs/heads/" + mine ) ).call();
+			keepInBranch( git, credentials, "HEAD", mine );
 			throw new IOException( tr( "{0} has this world open now, so this copy was not put on top of theirs. It is kept in {1}.", host, mine ) );
 		}
 
@@ -1695,8 +1694,7 @@ public final class GitUtils
 			String who = theirs.getAuthorIdent().getName();
 			String stamp = java.time.LocalDateTime.now().format( java.time.format.DateTimeFormatter.ofPattern( "yyyyMMdd-HHmmss" ) );
 			String branch = OTHER_COPY_PREFIX + branchSafe( who ) + "-" + stamp;
-			git.push().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS )
-					.setRefSpecs( new org.eclipse.jgit.transport.RefSpec( theirs.name() + ":refs/heads/" + branch ) ).call();
+			keepInBranch( git, credentials, theirs.name(), branch );
 			app.Log.event( "GIT_BACKUP", "La copia que " + who + " subio desde otro ordenador queda en " + branch );
 			result = tr( "{0} uploaded this world from another computer while you had it open. Yours has not changed; theirs is kept in {1}.", who, branch );
 		}
@@ -1713,6 +1711,29 @@ public final class GitUtils
 		repo.writeMergeHeads( List.of( remote ) );
 		git.commit().call();
 		return result;
+	}
+
+	/**
+	 * Deja una copia entera en su propia rama de GitHub. Si no entra, falla: nadie
+	 * se pone encima de una copia que no esta a salvo, y se reintenta en la siguiente.
+	 */
+	private static void keepInBranch( Git git, UsernamePasswordCredentialsProvider credentials, String commit, String branch )
+			throws GitAPIException, IOException
+	{
+		Iterable<PushResult> results = git.push().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS )
+				.setRefSpecs( new org.eclipse.jgit.transport.RefSpec( commit + ":refs/heads/" + branch ) ).call();
+		boolean kept = false;
+		for( PushResult pushed : results )
+		{
+			for( RemoteRefUpdate update : pushed.getRemoteUpdates() )
+			{
+				kept = update.getStatus() == RemoteRefUpdate.Status.OK || update.getStatus() == RemoteRefUpdate.Status.UP_TO_DATE;
+				if( !kept )
+					throw new IOException( tr( "GitHub did not accept the copy: {0}", update.getStatus() ) );
+			}
+		}
+		if( !kept )
+			throw new IOException( tr( "Git did not report a remote branch update." ) );
 	}
 
 	/** Quien tiene abierto el mundo segun el fichero de hosting de ese commit, o {@code null}. */

@@ -377,6 +377,35 @@ class WorldDivergenceRecoveryTest
 		assertEquals( "partida sin red", fileInBranch( gitHub, mine, "world/r.0.0.mca" ) );
 	}
 
+	/** Si la copia ajena no se puede guardar aparte, tampoco se pasa por encima de ella. */
+	@Test
+	void theOtherCopyIsNotCoveredUntilItIsSafe() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( guestWorld, "obra del invitado" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		pushFrom( guestWorld );
+		// Un «GitHub» que en este momento no admite ramas nuevas
+		org.junit.jupiter.api.Assumptions.assumeTrue( gitHub.resolve( "refs/heads" ).toFile().setWritable( false ) );
+		try
+		{
+			writeWorld( hostWorld, "partida en marcha" );
+			GitUtils.BackupPushResult backup = GitUtils.commitAndPush( hostWorld, false, true );
+			assertFalse( backup.success() );
+			assertEquals( "obra del invitado", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+			assertEquals( "partida en marcha", Files.readString( hostWorld.resolve( "world/r.0.0.mca" ) ) );
+		}
+		finally
+		{
+			gitHub.resolve( "refs/heads" ).toFile().setWritable( true );
+		}
+		assertTrue( GitUtils.commitAndPush( hostWorld, false, true ).success() );
+		assertEquals( "partida en marcha", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+	}
+
 	/** Una copia que no llego por la red y, antes de reintentarla, otro que sube la suya. */
 	@Test
 	void theActiveHostKeepsCopyingEvenIfItsHistoryForked() throws Exception
