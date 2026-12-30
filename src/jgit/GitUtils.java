@@ -192,8 +192,13 @@ public final class GitUtils
 		}
 	}
 
-	public record BackupPushResult( boolean success, int committedBatches, String message )
+	/** @param failure por que no ha salido, o {@code null} si salio o si lo cuenta el mensaje */
+	public record BackupPushResult( boolean success, int committedBatches, String message, app.Failure failure )
 	{
+		public BackupPushResult( boolean success, int committedBatches, String message )
+		{
+			this( success, committedBatches, message, null );
+		}
 	}
 
 	// ---- FASE 2 — Alta del backup privado ----------------------------------
@@ -1415,21 +1420,21 @@ public final class GitUtils
 		return commitAndPush( repoDirectory, isServerStopping, false );
 	}
 
-	/** Avisos de copias ajenas que nadie ha ensenado todavia. */
-	private static final java.util.Queue<String> asideNotices = new java.util.concurrent.ConcurrentLinkedQueue<>();
-
-	/** El siguiente aviso de que otro ha subido este mundo desde otro ordenador, o {@code null}. */
-	public static String nextAsideNotice()
-	{
-		return asideNotices.poll();
-	}
-
 	private static PushCheckResult pushAndNote( Git git, UsernamePasswordCredentialsProvider credentials, boolean hostAuthority )
 			throws GitAPIException
 	{
 		PushCheckResult result = pushAndCheckDetailed( git, credentials, hostAuthority );
 		if( result.aside() != null )
-			asideNotices.add( result.aside() );
+		{
+			// Si la nuestra entro, es una noticia; si no, el mundo ya no es nuestro
+			String notice = result.aside();
+			if( result.success() )
+				app.WorldHealth.current().raise( app.WorldHealth.Kind.OTHER_COPY, app.WorldHealth.Severity.NOTICE,
+						app.WorldHealth.Remedy.UNDERSTOOD, () -> notice );
+			else
+				app.WorldHealth.current().raise( app.WorldHealth.Kind.NOT_THE_HOST, app.WorldHealth.Severity.SERIOUS,
+						app.WorldHealth.Remedy.STOP_WORLD, () -> notice );
+		}
 		return result;
 	}
 
@@ -1439,7 +1444,22 @@ public final class GitUtils
 		// fallos de red o exito. El cuerpo real tiene varios returns
 		try
 		{
-			return commitAndPushInternal( repoDirectory, isServerStopping, hostAuthority );
+			if( repoDirectory != null && app.WorldFileGuard.isPending( repoDirectory ) )
+			{
+				app.Failure stillThere = settleChangedFiles( repoDirectory );
+				if( stillThere != null )
+					return new BackupPushResult( false, 0, notPutBack( stillThere ), stillThere );
+			}
+			BackupPushResult result = commitAndPushInternal( repoDirectory, isServerStopping, hostAuthority );
+			// Venga de donde venga la copia (jugando, al parar, al reintentar), si GitHub la
+			// tiene ya no hay nada que avisar de este mundo
+			boolean isOpenWorld = MainFrame.serverOpenedDirectory != null && MainFrame.serverOpenedDirectory.toPath().equals( repoDirectory );
+			if( result.success() && isOpenWorld )
+			{
+				app.WorldHealth.current().copied();
+				app.WorldHealth.current().settle( app.WorldHealth.Kind.NOT_THE_HOST );
+			}
+			return result;
 		}
 		finally
 		{
@@ -1464,7 +1484,8 @@ public final class GitUtils
 		}
 		catch( Exception invalidSession )
 		{
-			return new BackupPushResult( false, 0, tr( "The GitHub session is invalid. Sign in again and retry." ) );
+			return new BackupPushResult( false, 0, tr( "The GitHub session is invalid. Sign in again and retry." ),
+					app.Failure.SESSION_EXPIRED );
 		}
 
 		UsernamePasswordCredentialsProvider credentials = new UsernamePasswordCredentialsProvider( userdata.get( "nickname" ),
@@ -1472,6 +1493,19 @@ public final class GitUtils
 
 		// Una carpeta a medias tiene en el disco una mezcla de dos partidas: no es un
 		// mundo que copiar, tenga quien tenga el candado
+		try (Git git = Git.open( repoDirectory.toFile() ))
+		{
+			WorldCopies.finishInterrupted( git );
+		}
+		catch( org.eclipse.jgit.errors.RepositoryNotFoundException firstTime )
+		{
+			// Todavia no hay repositorio: no hay nada a medias
+		}
+		catch( Exception halfway )
+		{
+			app.Log.event( "GIT_BACKUP", "No se pudo deshacer una vuelta a mitad en " + repoDirectory, halfway );
+			return new BackupPushResult( false, 0, WorldCopies.halfway( halfway ), app.Failure.of( halfway ) );
+		}
 		if( hasInterruptedRebase( repoDirectory ) )
 		{
 			return new BackupPushResult( false, 0,
@@ -1534,7 +1568,7 @@ public final class GitUtils
 			// arbol limpio se ahorra el recorrido completo
 			GitBackupPreflight.Result preflight = GitBackupPreflight.inspect( repoDirectory );
 			if( !preflight.safe() )
-				return new BackupPushResult( false, 0, preflight.message() );
+				return new BackupPushResult( false, 0, preflight.message(), app.Failure.DOES_NOT_FIT );
 
 			Map<String, GitBackupPreflight.FileEntry> existingFiles = new HashMap<>();
 			for( GitBackupPreflight.FileEntry file : preflight.files() )
@@ -1607,10 +1641,9 @@ public final class GitUtils
 		catch( Exception backupFailure )
 		{
 			app.Log.event( "GIT_BACKUP", "El backup de " + repoDirectory + " no pudo completarse", backupFailure );
-			String detail = backupFailure.getMessage() == null
-					? backupFailure.getClass().getSimpleName()
-					: backupFailure.getMessage();
-			return new BackupPushResult( false, 0, tr( "The copy could not be finished: {0}", detail ) );
+			app.Failure failure = app.Failure.of( backupFailure );
+			return new BackupPushResult( false, 0,
+					(tr( "The copy could not be finished: {0}.", failure.what() ) + " " + failure.todo()).trim(), failure );
 		}
 	}
 
@@ -1701,9 +1734,10 @@ public final class GitUtils
 		{
 			String host = hostNamedIn( repo, remote );
 			String mine = keepOwnCopyAside( git, credentials, myNickname );
+			app.Log.event( "GIT_BACKUP", "La copia de este ordenador queda en " + mine );
 			throw new NotOursException( host == null || host.equalsIgnoreCase( myNickname )
-					? tr( "Someone has played since your last copy, so this one was not put on top. Yours is kept in {0}.", mine )
-					: tr( "{0} has this world open now, so this copy was not put on top of theirs. It is kept in {1}.", host, mine ) );
+					? tr( "Someone has played since your last copy, so this one was not put on top. Yours is kept aside on GitHub." )
+					: tr( "{0} has this world open now, so this copy was not put on top of theirs. It is kept aside on GitHub. Stop the world.", host ) );
 		}
 
 		RevCommit theirs = lastForeignWorldCommit( repo, remote );
@@ -1713,7 +1747,7 @@ public final class GitUtils
 			String branch = otherCopyBranch( who );
 			keepInBranch( git, credentials, theirs.name(), branch );
 			app.Log.event( "GIT_BACKUP", "La copia que " + who + " subio desde otro ordenador queda en " + branch );
-			result = tr( "{0} uploaded this world from another computer while you had it open. Yours has not changed; theirs is kept in {1}.", who, branch );
+			result = tr( "{0} uploaded this world from another computer. Yours has not changed; theirs is in Copy, among the earlier ones.", who );
 		}
 
 		// El fichero de hosting es lo unico que se toma de GitHub: el servidor no lo usa
@@ -1881,6 +1915,13 @@ public final class GitUtils
 				updateFound ? tr( "GitHub accepted the push." ) : tr( "Git did not report a remote branch update." ), false, null );
 	}
 
+	/** Un push suelto, sin rescate si GitHub ha avanzado: quien llama tiene el mundo a su nombre y deshace lo suyo. */
+	static BackupPushResult pushConfirmed( Git git, UsernamePasswordCredentialsProvider credentials ) throws GitAPIException
+	{
+		PushCheckResult pushed = pushOnce( git, credentials );
+		return new BackupPushResult( pushed.success(), pushed.success() ? 1 : 0, pushed.message() );
+	}
+
 	/** Todo lo que Git ve distinto, menos lo que el preflight considera de runtime. */
 	private static Set<String> backupPaths( Status status )
 	{
@@ -2045,28 +2086,106 @@ public final class GitUtils
 			autoSaveProcess = new Thread( () ->
 			{
 				serverAutoSaveIsActive = true;
-				// El arranque acaba de pushear el mundo al día: el primer guardado espera un intervalo entero
-				while( serverAutoSaveIsActive && MainFrame.serverProcess != null && MainFrame.serverProcess.isAlive() )
+				try
 				{
-					try
-					{
-						Thread.sleep( autoSaveSecondsInterval * 1000L );
-					}
-					catch( InterruptedException interrupted )
-					{
-						// La interrupcion llega desde stopAutoSaveAndWait: se restaura el
-						// flag y se sale, el backup de parada se encarga del resto
-						Thread.currentThread().interrupt();
-						break;
-					}
-					if( !serverAutoSaveIsActive || MainFrame.serverProcess == null || !MainFrame.serverProcess.isAlive() )
-						break;
-					performLiveSave();
+					keepCopying();
 				}
-				serverAutoSaveIsActive = false;
+				finally
+				{
+					serverAutoSaveIsActive = false;
+					app.WorldHealth.current().nextCopyAt( null );
+				}
 			}, "endershare-live-autosave" );
 			autoSaveProcess.setDaemon( true );
 			autoSaveProcess.start();
+		}
+	}
+
+	/** Un fallo pasajero no espera al turno siguiente: con diez minutos por turno, dos fallos eran media hora sin copia. */
+	private static final long[] RETRY_SECONDS = { 60, 120, 300 };
+	private static final Object COPY_SIGNAL   = new Object();
+	private static boolean copyAsked;
+
+	private static void keepCopying()
+	{
+		int failures = 0;
+		// El arranque acaba de pushear el mundo al día: el primer guardado espera un intervalo entero
+		while( serverAutoSaveIsActive && isServerAlive() )
+		{
+			long seconds = failures == 0 ? autoSaveSecondsInterval
+					: Math.min( autoSaveSecondsInterval, RETRY_SECONDS[Math.min( failures, RETRY_SECONDS.length ) - 1] );
+			app.WorldHealth.current().nextCopyAt( java.time.Instant.now().plusSeconds( seconds ) );
+			if( !waitForNextCopy( seconds ) || !serverAutoSaveIsActive || !isServerAlive() )
+				break;
+			failures = copyWhilePlaying() ? 0 : failures + 1;
+		}
+	}
+
+	/**
+	 * Una copia que NUNCA lanza. Sin esto, un error que no fuera Exception mataba el
+	 * hilo de las copias: el mundo seguía abierto, la pantalla en «Al día» y no se
+	 * volvía a copiar nada hasta pararlo.
+	 */
+	private static boolean copyWhilePlaying()
+	{
+		boolean result = false;
+		try
+		{
+			result = performLiveSave();
+		}
+		catch( Throwable unexpected )
+		{
+			app.Log.event( "GIT_BACKUP", "La copia en marcha fallo por donde nadie la esperaba", unexpected );
+			app.WorldHealth.current().copyFailed( app.Failure.of( unexpected ) );
+		}
+		return result;
+	}
+
+	private static boolean isServerAlive()
+	{
+		return MainFrame.serverProcess != null && MainFrame.serverProcess.isAlive();
+	}
+
+	/** @return false si le han pedido que pare: la copia de parada se encarga del resto */
+	private static boolean waitForNextCopy( long seconds )
+	{
+		boolean result = true;
+		long deadline  = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos( seconds );
+		synchronized( COPY_SIGNAL )
+		{
+			try
+			{
+				for( long left = deadline - System.nanoTime(); left > 0 && !copyAsked; left = deadline - System.nanoTime() )
+					COPY_SIGNAL.wait( Math.max( 1, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis( left ) ) );
+			}
+			catch( InterruptedException interrupted )
+			{
+				Thread.currentThread().interrupt();
+				result = false;
+			}
+			copyAsked = false;
+		}
+		return result;
+	}
+
+	/** «Copiar ahora»: adelanta la siguiente, o hace una suelta si las automáticas están apagadas. */
+	public static void copyNow()
+	{
+		if( serverAutoSaveIsActive )
+		{
+			synchronized( COPY_SIGNAL )
+			{
+				copyAsked = true;
+				COPY_SIGNAL.notifyAll();
+			}
+		}
+		else if( isServerAlive() )
+		{
+			Thread once = new Thread( GitUtils::copyWhilePlaying, "endershare-copy-now" );
+			once.setDaemon( true );
+			// La parada espera por este hilo igual que por el de las automaticas
+			autoSaveProcess = once;
+			once.start();
 		}
 	}
 
@@ -2077,11 +2196,26 @@ public final class GitUtils
 	 * el bucle: un corte transitorio de red o del antivirus no debe dejar el mundo
 	 * sin protección en caliente.
 	 */
-	static void performLiveSave()
+	static boolean performLiveSave()
 	{
 		synchronized( LIVE_SAVE_MUTEX )
 		{
-			boolean pushed = false;
+			app.WorldHealth health = app.WorldHealth.current();
+			List<Path> replaced    = app.WorldFileGuard.replaced();
+			if( !replaced.isEmpty() )
+			{
+				// Lo del disco ya no es lo que se está jugando: copiarlo subiría una mezcla
+				// de dos partidas encima de la última copia buena
+				app.Log.event( "WORLD_GUARD", "Ficheros cambiados con el mundo abierto: " + replaced );
+				int count = replaced.size();
+				health.raise( app.WorldHealth.Kind.CHANGED_BELOW, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.STOP_WORLD,
+						() -> count == 1 ? tr( "Another program has changed a world file. What you play in that place is not saved: the world has to be stopped and started again." )
+						: tr( "Another program has changed {0} world files. What you play in those places is not saved: the world has to be stopped and started again.", count ) );
+				return false;
+			}
+			warnAboutLittleSpace();
+
+			BackupPushResult copy = new BackupPushResult( false, 0, "", app.Failure.MINECRAFT_SILENT );
 			try
 			{
 				ForgeUtils.sendCommand( "/save-off", MainFrame.serverProcess, MainFrame.serverWriter );
@@ -2090,7 +2224,8 @@ public final class GitUtils
 				if( flushed )
 				{
 					ForgeUtils.sendCommand( "/say Saving world, creating backup...", MainFrame.serverProcess, MainFrame.serverWriter );
-					pushed = autoCommitAndPush();
+					// Con el server de esta maquina corriendo: es EL host activo
+					copy = commitAndPush( MainFrame.serverOpenedDirectory.toPath(), false, true );
 				}
 			}
 			finally
@@ -2098,13 +2233,138 @@ public final class GitUtils
 				// Pase lo que pase, el server recupera su guardado normal
 				ForgeUtils.sendCommand( "/save-on", MainFrame.serverProcess, MainFrame.serverWriter );
 			}
+			// Pulsar «parar» corta la espera: no es un fallo, y la copia de parada viene detras
+			if( Thread.currentThread().isInterrupted() )
+				return false;
+			// Si el mundo ya es de otro, eso es lo que hay que leer, y no «la copia ha fallado»
+			if( !copy.success() && !health.has( app.WorldHealth.Kind.NOT_THE_HOST ) )
+				health.copyFailed( copy.failure() == null ? app.Failure.UNKNOWN : copy.failure(),
+						copy.failure() == app.Failure.DOES_NOT_FIT ? copy.message() : null );
 			if( MainFrame.window != null )
 			{
-				MainFrame.window.appendDashboardActivity( pushed
+				MainFrame.window.appendDashboardActivity( copy.success()
 						? tr( "World copied to GitHub while you play" )
-						: tr( "The copy while playing failed. It is tried again later" ) );
-				MainFrame.window.tellAboutOtherCopies();
+						: tr( "The copy while playing failed: {0}", (copy.failure() == null ? app.Failure.UNKNOWN : copy.failure()).what() ) );
 			}
+			return copy.success();
+		}
+	}
+
+	/**
+	 * Con el mundo ya parado, devuelve lo que otro programa cambió por debajo y lo
+	 * cuenta. Si no se puede, el mundo se queda sin copiar y con su aviso: la
+	 * siguiente copia lo intenta otra vez antes de subir nada.
+	 *
+	 * @return por qué no se ha podido, o {@code null} si está hecho
+	 */
+	public static app.Failure settleChangedFiles( Path server )
+	{
+		app.Failure result = null;
+		app.WorldHealth health = app.WorldHealth.current();
+		List<Path> changed = List.of();
+		try
+		{
+			changed     = app.WorldFileGuard.toPutBack( server );
+			int putBack = putBackChangedFiles( server, changed );
+			app.WorldFileGuard.nothingPending( server );
+			app.WorldFileGuard.forget();
+			health.settle( app.WorldHealth.Kind.CHANGED_BELOW );
+			if( putBack > 0 )
+				health.raise( app.WorldHealth.Kind.OTHER_COPY, app.WorldHealth.Severity.NOTICE, app.WorldHealth.Remedy.UNDERSTOOD,
+						() -> putBack == 1 ? tr( "The world file that another program had changed is back as in the last copy." )
+								: tr( "The {0} world files that another program had changed are back as in the last copy.", putBack ) );
+		}
+		catch( Exception failed )
+		{
+			app.Log.event( "WORLD_GUARD", "No se pudieron devolver los ficheros cambiados de " + server, failed );
+			app.Failure why = app.Failure.of( failed );
+			try
+			{
+				if( !changed.isEmpty() )
+					app.WorldFileGuard.leavePending( server, changed );
+			}
+			catch( IOException notWritten )
+			{
+				app.Log.event( "WORLD_GUARD", "No se pudo apuntar lo que falta por devolver en " + server, notWritten );
+			}
+			health.raise( app.WorldHealth.Kind.CHANGED_BELOW, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.RETRY_COPY, () -> notPutBack( why ) );
+			result = why;
+		}
+		return result;
+	}
+
+	private static String notPutBack( app.Failure why )
+	{
+		return tr( "Another program changed files of this world and they could not be put back: {0}. It is not copied to GitHub until then.", why.what() );
+	}
+
+	/**
+	 * Con el mundo ya parado: los ficheros que otro programa cambió por debajo
+	 * vuelven a como estaban en la última copia. Lo que escribió el servidor en
+	 * ellos se fue con los borrados, y subir los de fuera taparía la última buena.
+	 * Los de fuera se guardan aparte, por si los puso alguien a propósito.
+	 *
+	 * @return cuántos han vuelto
+	 * @throws Exception si alguno no ha podido volver
+	 */
+	private static int putBackChangedFiles( Path server, List<Path> replaced ) throws Exception
+	{
+		int result = 0;
+		// Sin repositorio no hay copia a la que volver ni nada que tapar en GitHub
+		if( replaced.isEmpty() || !Files.isDirectory( server.resolve( ".git" ) ) )
+			return 0;
+		try (Git git = Git.open( server.toFile() ))
+		{
+			Path aside = app.AppPaths.dataFile( "changed-files" ).resolve( Long.toString( System.currentTimeMillis() ) );
+			Set<String> copied = trackedPaths( git );
+			List<String> wanted = new ArrayList<>();
+			for( Path file : replaced )
+			{
+				String path = portablePath( server.relativize( file ) );
+				if( !copied.contains( path ) )
+					continue;
+				if( Files.exists( file ) )
+				{
+					Files.createDirectories( aside.resolve( path ).getParent() );
+					Files.copy( file, aside.resolve( path ), java.nio.file.StandardCopyOption.REPLACE_EXISTING );
+				}
+				wanted.add( path );
+			}
+			if( !wanted.isEmpty() )
+				git.checkout().setStartPoint( "HEAD" ).addPaths( wanted ).call();
+			result = wanted.size();
+			app.Log.event( "WORLD_GUARD", "Vuelven a la ultima copia " + wanted + "; los que habia, en " + aside );
+		}
+		return result;
+	}
+
+	private static Set<String> trackedPaths( Git git ) throws IOException
+	{
+		Set<String> result = new java.util.HashSet<>();
+		org.eclipse.jgit.dircache.DirCache index = git.getRepository().readDirCache();
+		for( int entry = 0; entry < index.getEntryCount(); entry++ )
+			result.add( index.getEntry( entry ).getPathString() );
+		return result;
+	}
+
+	/** Un disco lleno corta la copia a medias y también lo que escribe Minecraft: se dice antes. */
+	private static final long LITTLE_SPACE_BYTES = 2L * 1024 * 1024 * 1024;
+
+	private static void warnAboutLittleSpace()
+	{
+		app.WorldHealth health = app.WorldHealth.current();
+		try
+		{
+			long free = Files.getFileStore( MainFrame.serverOpenedDirectory.toPath() ).getUsableSpace();
+			if( free < LITTLE_SPACE_BYTES )
+				health.raise( app.WorldHealth.Kind.LITTLE_SPACE, app.WorldHealth.Severity.WARNING, app.WorldHealth.Remedy.UNDERSTOOD,
+						() -> tr( "This computer has {0} left. Free some space: without it the world cannot be saved.", GitBackupPreflight.humanSize( free ) ) );
+			else
+				health.settle( app.WorldHealth.Kind.LITTLE_SPACE );
+		}
+		catch( IOException unmeasurable )
+		{
+			// Si no se puede medir, el fallo de verdad se vera al copiar
 		}
 	}
 
@@ -2259,6 +2519,7 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
+				WorldCopies.finishInterrupted( git );
 				removeAbandonedLocks( git.getRepository() );
 				// Con HEAD suelto no hay rama que comparar. Se dice lo que es: una copia
 				// que hay que apartar antes de seguir
@@ -2418,6 +2679,26 @@ public final class GitUtils
 	 */
 	public static AlignmentResult alignWithRemote( Path repoPath )
 	{
+		try (Git git = Git.open( repoPath.toFile() ))
+		{
+			WorldCopies.finishInterrupted( git );
+		}
+		catch( org.eclipse.jgit.errors.RepositoryNotFoundException firstTime )
+		{
+			// Todavia no hay repositorio: no hay nada a medias
+		}
+		catch( Exception halfway )
+		{
+			// Ni se compara ni se arranca: en el disco hay medio mundo de cada
+			app.Log.event( "GIT_BACKUP", "No se pudo deshacer una vuelta a mitad en " + repoPath, halfway );
+			return AlignmentResult.blocked( SyncState.DIVERGED, WorldCopies.halfway( halfway ) );
+		}
+		if( app.WorldFileGuard.isPending( repoPath ) )
+		{
+			app.Failure stillThere = settleChangedFiles( repoPath );
+			if( stillThere != null )
+				return AlignmentResult.blocked( SyncState.DIVERGED, notPutBack( stillThere ) );
+		}
 		SyncState state = syncState( repoPath );
 		AlignmentResult result;
 		do
@@ -2663,6 +2944,7 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
+				WorldCopies.finishInterrupted( git );
 				removeAbandonedLocks( git.getRepository() );
 				leaveInterruptedRebase( git );
 				git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();

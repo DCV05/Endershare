@@ -38,6 +38,8 @@ public final class UpdateChecker
 	private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 	private static volatile Properties buildProperties = null;
 	private static volatile String lastFailure = null;
+	private static volatile java.time.Instant lastAnswer = null;
+	private static final java.time.Instant WATCHING_SINCE = java.time.Instant.now();
 
 	public record ReleaseInfo( String version, String pageUrl, String downloadUrl )
 	{
@@ -159,6 +161,8 @@ public final class UpdateChecker
 					break;
 				}
 
+				lastAnswer = java.time.Instant.now();
+				lastFailure = null;
 				JsonNode payload = JSON_MAPPER.readTree( response.body() );
 				JsonNode release = isDevChannel() ? newestPreRelease( payload ) : payload;
 				if( release == null )
@@ -180,7 +184,8 @@ public final class UpdateChecker
 		}
 		catch( Exception checkFailure )
 		{
-			// Sin red o API caida: silencio, el siguiente chequeo periodico reintenta
+			// Sin red o API caida: el siguiente chequeo periodico reintenta
+			noteFailure( "No se pudo buscar versiones: " + Failure.of( checkFailure ) );
 			result = Optional.empty();
 		}
 		return result;
@@ -203,6 +208,22 @@ public final class UpdateChecker
 			// Sin sesion abierta: se consulta la API de forma anonima
 		}
 		return result;
+	}
+
+	/** La ultima vez que GitHub contesto a «¿hay version nueva?», o {@code null} si no lo ha hecho desde que se abrio. */
+	public static java.time.Instant lastAnswer()
+	{
+		return lastAnswer;
+	}
+
+	/**
+	 * Lleva una hora preguntando sin respuesta. De agosto a diciembre ninguna
+	 * version se entero de la siguiente, y nada en la pantalla lo decia.
+	 */
+	public static boolean isBlind()
+	{
+		java.time.Instant since = lastAnswer == null ? WATCHING_SINCE : lastAnswer;
+		return since.isBefore( java.time.Instant.now().minus( Duration.ofHours( 1 ) ) );
 	}
 
 	/** El chequeo se repite cada minuto: cada motivo se apunta una vez, no cada vez. */

@@ -97,6 +97,35 @@ public final class Log
 		return result;
 	}
 
+	private static final java.util.regex.Pattern EVENT = java.util.regex.Pattern.compile( "^\\d{4}-\\d{2}-\\d{2} .*" );
+	private static final java.util.regex.Pattern TOKEN = java.util.regex.Pattern.compile( "(gh[pousr]_|github_pat_)[A-Za-z0-9_]+" );
+
+	/**
+	 * Los últimos sucesos para el informe que se pega en un chat: cada uno con su
+	 * causa en una línea, sin la traza entera, sin el nombre de usuario que va en
+	 * las rutas y sin nada que se parezca a una clave.
+	 */
+	public static List<String> recentEvents( int count )
+	{
+		List<String> result = new java.util.ArrayList<>();
+		boolean wantsCause = false;
+		for( String line : tail( 2000 ) )
+		{
+			boolean event = EVENT.matcher( line ).matches();
+			if( event || wantsCause && !line.isBlank() && !line.startsWith( "\tat " ) )
+				result.add( clean( event ? line : "    " + line.strip() ) );
+			wantsCause = event;
+		}
+		return List.copyOf( result.subList( Math.max( 0, result.size() - count ), result.size() ) );
+	}
+
+	private static String clean( String line )
+	{
+		String home = System.getProperty( "user.home", "" );
+		String result = home.isBlank() ? line : line.replace( home, "~" );
+		return TOKEN.matcher( result ).replaceAll( "***" );
+	}
+
 	/** Apaga la escritura a disco. Sólo para tests: en producción siempre está viva. */
 	static void setFileLoggingEnabled( boolean enabled )
 	{
