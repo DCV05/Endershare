@@ -48,6 +48,22 @@ class FailureTest
 	}
 
 	@Test
+	void theNameOfTheRepositoryIsNotTheReason()
+	{
+		String pepe = "https://github.com/pepe401/mundo403.git: 408 Request Timeout";
+		assertEquals( Failure.GITHUB_DOWN, Failure.of( new TransportException( pepe ) ) );
+	}
+
+	@Test
+	void windowsSaysItInTwoLanguages()
+	{
+		for( String text : new String[]{ "r.0.0.mca (Acceso denegado)", "The process cannot access the file because it is being used by another process",
+				"El proceso no tiene acceso al archivo porque otro proceso tiene bloqueada una parte del archivo" } )
+			assertEquals( Failure.FILE_IN_USE, Failure.of( new java.io.FileNotFoundException( text ) ), text );
+		assertEquals( Failure.NO_NETWORK, Failure.of( new javax.net.ssl.SSLHandshakeException( "Remote host terminated the handshake" ) ) );
+	}
+
+	@Test
 	void onlyWhatFixesItselfIsTriedAgainInSilence()
 	{
 		assertTrue( Failure.GITHUB_DOWN.passes() && Failure.NO_NETWORK.passes() );

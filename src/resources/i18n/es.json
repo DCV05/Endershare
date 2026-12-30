@@ -1,4 +1,9 @@
 {
+	"First the world of now has to be copied, and it could not be. {0}": "Antes hay que copiar el mundo de ahora, y no se ha podido. {0}",
+	"GitHub does not take this world as it is": "GitHub no admite este mundo tal como está",
+	"Take out what is too big and try again.": "Quita lo que ocupa demasiado y vuelve a intentarlo.",
+	"The {0} world files that another program had changed are back as in the last copy.": "Los {0} ficheros del mundo que había cambiado otro programa han vuelto a como estaban en la última copia.",
+	"The world is getting ready": "El mundo se está preparando",
 	"Last copy {0}.": "Última copia {0}.",
 	"The world is safe on this computer.": "El mundo está a salvo en este ordenador.",
 	"The world is safe on this computer; it is tried again {0}.": "El mundo está a salvo en este ordenador; se reintenta {0}.",
@@ -530,7 +535,6 @@
 	"Sign in to GitHub and their invitation appears here.": "Entra en GitHub y su invitación sale aquí.",
 	"Copied": "Copiado",
 	"The world is copied to GitHub.": "El mundo está copiado en GitHub.",
-	"The world is starting": "El mundo está arrancando",
 	"On your network or VPN": "Por tu red o VPN",
 	"Someone has played since your last copy, so nothing was changed. If you download theirs, yours is kept aside.": "Alguien ha jugado después de tu última copia, así que no se ha tocado nada. Si descargas la suya, la tuya se guarda aparte.",
 	"The world is closing": "El mundo se está cerrando",

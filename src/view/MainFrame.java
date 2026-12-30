@@ -2451,12 +2451,17 @@ public final class MainFrame
 	 */
 	private void goBackToCopy( jgit.WorldCopies.Copy copy )
 	{
-		if( serverIsOn || dashboardPhase.isBusy() || dashboardPhase == Phase.REMOTE_HOST || serverOpenedDirectory == null )
+		if( serverIsOn || dashboardPhase.isBusy() || dashboardPhase == Phase.REMOTE_HOST || serverOpenedDirectory == null
+				|| startInProgress.get() || stopInProgress.get() )
 			return;
 		String moment = view.components.When.exactly( copy.at() );
 		if( !Dialogs.confirmDanger( tr( "Go back to the copy of {0}?", moment ),
 				tr( "What was played afterwards leaves the world, for everyone. It is not deleted: the copy of now stays in this list and you can come back to it. Mods and settings do not change." ),
 				tr( "Go back" ) ) )
+			return;
+		// La misma llave que arrancar: mientras se vuelve no se arranca, no se cierra y no
+		// se mira quien lo tiene abierto
+		if( !startInProgress.compareAndSet( false, true ) )
 			return;
 		Path server       = serverOpenedDirectory.toPath();
 		String repository = GitUtils.remoteRepoFullName( server );
@@ -2473,7 +2478,9 @@ public final class MainFrame
 				}
 				setDashboardPhase( Phase.SYNCING, lazy( "Going back to the copy of {0}.", moment ) );
 				GitUtils.BackupPushResult gone = jgit.WorldCopies.goBackTo( server, copy );
-				releaseAbandonedStart();
+				// Solo se suelta si GitHub lo tiene todo: si no, otro lo abriria sobre el viejo
+				if( gone.success() || !GitUtils.hasLocalChanges( server ) && GitUtils.syncState( server ) == GitUtils.SyncState.UP_TO_DATE )
+					releaseAbandonedStart();
 				copiesAskedMillis = 0;
 				forgetRepositoryCaches();
 				if( gone.success() )
@@ -2489,8 +2496,11 @@ public final class MainFrame
 			catch( Throwable goingBackFailed )
 			{
 				app.Log.event( "SERVER_LIFECYCLE", "Volver a una copia fallo", goingBackFailed );
-				releaseAbandonedStart();
 				setDashboardFailure( lazy( "It could not go back: {0}. The world is as it was.", app.Failure.of( goingBackFailed ).what() ) );
+			}
+			finally
+			{
+				startInProgress.set( false );
 			}
 		}, "endershare-go-back" ).start();
 	}
@@ -2654,7 +2664,7 @@ public final class MainFrame
 		}
 		if( startInProgress.get() )
 		{
-			Dialogs.info( tr( "The world is starting" ), tr( "Wait for it to finish before closing." ) );
+			Dialogs.info( tr( "The world is getting ready" ), tr( "Wait for it to finish before closing." ) );
 			return;
 		}
 		// Una parada en marcha ya esta copiando: otra copia a la vez chocaria con ella.
@@ -2688,6 +2698,7 @@ public final class MainFrame
 					ForgeUtils.sendCommand( "/stop", processToStop, serverWriter );
 					processToStop.waitFor();
 					serverIsOn = false;
+					settleStoppedWorld();
 				}
 			}
 			catch( InterruptedException interrupted )
@@ -2926,6 +2937,17 @@ public final class MainFrame
 		} );
 	}
 
+	/** Nadie escribe ya en el mundo: se arregla lo que otro cambio por debajo y se deja de vigilar. */
+	private static void settleStoppedWorld()
+	{
+		int putBack = serverOpenedDirectory == null ? 0 : GitUtils.putBackChangedFiles( serverOpenedDirectory.toPath() );
+		app.WorldFileGuard.forget();
+		WorldHealth.current().worldClosed();
+		if( putBack > 0 )
+			WorldHealth.current().raise( WorldHealth.Kind.OTHER_COPY, WorldHealth.Severity.NOTICE, WorldHealth.Remedy.UNDERSTOOD,
+					() -> tr( "The {0} world files that another program had changed are back as in the last copy.", putBack ) );
+	}
+
 	/**
 	 * Lo que va detras de un server ya muerto, lo haya parado quien lo haya parado:
 	 * copia confirmada, mundo libre para los demas e interfaz en reposo.
@@ -2934,8 +2956,7 @@ public final class MainFrame
 	 */
 	private void finishStop( app.Texts.Message crash )
 	{
-		app.WorldFileGuard.forget();
-		WorldHealth.current().worldClosed();
+		settleStoppedWorld();
 		setDashboardPhase( Phase.SAVING, lazy( "Copying the world to GitHub." ) );
 		boolean copied = true;
 		String message = tr( "World saved" );

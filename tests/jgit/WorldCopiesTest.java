@@ -124,6 +124,120 @@ class WorldCopiesTest
 		assertEquals( GitUtils.SyncState.UP_TO_DATE, GitUtils.syncState( server ) );
 	}
 
+	/** Se va la luz jugando, se reabre y se vuelve a una copia: lo ultimo solo estaba en el disco. */
+	@Test
+	void whatWasPlayedAndNeverCopiedIsCopiedBeforeGoingBack() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		write( "world/region/r.0.0.mca", "la casa" );
+		write( "world/region/r.5.5.mca", "igual los dos dias" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		copy();
+		write( "world/region/r.0.0.mca", "dos horas mas" );
+		write( "world/region/r.5.5.mca", "el tesoro" );
+		write( "world/region/r.9.9.mca", "zona nueva" );
+
+		assertTrue( WorldCopies.goBackTo( server, monday ).success() );
+
+		assertEquals( "la casa", Files.readString( server.resolve( "world/region/r.0.0.mca" ) ) );
+		assertEquals( "igual los dos dias", Files.readString( server.resolve( "world/region/r.5.5.mca" ) ) );
+		assertFalse( Files.exists( server.resolve( "world/region/r.9.9.mca" ) ) );
+		try (Git git = Git.open( gitHub.toFile() ))
+		{
+			String justBefore = git.getRepository().resolve( "HEAD~1" ).name();
+			assertTrue( WorldCopies.goBackTo( server, new WorldCopies.Copy( justBefore, Instant.now(), "host" ) ).success() );
+		}
+		assertEquals( "dos horas mas", Files.readString( server.resolve( "world/region/r.0.0.mca" ) ) );
+		assertEquals( "el tesoro", Files.readString( server.resolve( "world/region/r.5.5.mca" ) ) );
+		assertEquals( "zona nueva", Files.readString( server.resolve( "world/region/r.9.9.mca" ) ) );
+	}
+
+	@Test
+	void ifWhatIsHereCannotBeCopiedNothingIsTouched() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		copy();
+		write( "world/region/r.0.0.mca", "sin copiar" );
+		write( "config/mod.toml", "ajuste sin copiar" );
+		Files.move( gitHub, temporaryDirectory.resolve( "caido.git" ) );
+
+		assertFalse( WorldCopies.goBackTo( server, monday ).success() );
+
+		assertEquals( "martes", Files.readString( server.resolve( "world/level.dat" ) ) );
+		assertEquals( "sin copiar", Files.readString( server.resolve( "world/region/r.0.0.mca" ) ) );
+		assertEquals( "ajuste sin copiar", Files.readString( server.resolve( "config/mod.toml" ) ) );
+	}
+
+	/** El proceso muere con medio mundo cambiado y el cerrojo de Git puesto. */
+	@Test
+	void aReturnCutHalfwayIsUndoneBeforeAnythingIsCopied() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		write( "world/region/r.0.0.mca", "la casa" );
+		write( "world/region/r.7.7.mca", "borrada el martes" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		write( "world/region/r.0.0.mca", "la casa grande" );
+		Files.delete( server.resolve( "world/region/r.7.7.mca" ) );
+		WorldCopies.Copy tuesday = copy();
+		// A mitad: una region ya es del lunes, ha vuelto la borrada y el resto sigue igual
+		write( "world/region/r.0.0.mca", "la casa" );
+		write( "world/region/r.7.7.mca", "borrada el martes" );
+		Files.createFile( server.resolve( ".git/index.lock" ) );
+		Files.writeString( server.resolve( ".git/endershare-going-back" ), "otro proceso\n" + tuesday.commit() + "\n" + monday.commit() + "\n" );
+
+		GitUtils.BackupPushResult next = GitUtils.commitAndPush( server, false, true );
+		assertTrue( next.success(), next.message() );
+
+		for( Path world : List.of( server, downloaded() ) )
+		{
+			assertEquals( "la casa grande", Files.readString( world.resolve( "world/region/r.0.0.mca" ) ) );
+			assertFalse( Files.exists( world.resolve( "world/region/r.7.7.mca" ) ) );
+		}
+		assertFalse( Files.exists( server.resolve( ".git/endershare-going-back" ) ) );
+	}
+
+	@Test
+	void aReturnThatFailsWritingLeavesNothingOfTheOtherCopy() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		write( "world/region/r.7.7.mca", "borrada el martes" );
+		write( "world/zz/last.dat", "lunes" );
+		WorldCopies.Copy monday = copy();
+		write( "world/level.dat", "martes" );
+		Files.delete( server.resolve( "world/region/r.7.7.mca" ) );
+		write( "world/zz/last.dat", "martes" );
+		copy();
+		org.junit.jupiter.api.Assumptions.assumeTrue( server.resolve( "world/zz" ).toFile().setWritable( false ) );
+		try
+		{
+			assertFalse( WorldCopies.goBackTo( server, monday ).success() );
+		}
+		finally
+		{
+			server.resolve( "world/zz" ).toFile().setWritable( true );
+		}
+		assertEquals( "martes", Files.readString( server.resolve( "world/level.dat" ) ) );
+		assertFalse( Files.exists( server.resolve( "world/region/r.7.7.mca" ) ) );
+	}
+
+	/** El dialogo promete que el mundo que se deja sigue en la lista. */
+	@Test
+	void theWorldLeftBehindStaysInTheList()
+	{
+		Instant now = Instant.parse( "2026-12-30T22:30:00Z" );
+		List<WorldCopies.Copy> copies = List.of(
+				new WorldCopies.Copy( "vuelta", Instant.parse( "2026-12-30T19:20:00Z" ), "host", true ),
+				new WorldCopies.Copy( "lo que se dejo", Instant.parse( "2026-12-30T19:05:00Z" ), "host" ),
+				new WorldCopies.Copy( "sobra", Instant.parse( "2026-12-30T19:02:00Z" ), "host" ),
+				new WorldCopies.Copy( "hora antes", Instant.parse( "2026-12-30T18:55:00Z" ), "host" ) );
+		assertEquals( List.of( "vuelta", "lo que se dejo", "hora antes" ),
+				WorldCopies.thin( copies, now ).stream().map( WorldCopies.Copy::commit ).toList() );
+	}
+
 	@Test
 	void aCopyWithoutAWorldIsRefused() throws Exception
 	{
@@ -157,7 +271,7 @@ class WorldCopiesTest
 		HttpServer api = HttpServer.create( new InetSocketAddress( "127.0.0.1", 0 ), 0 );
 		String when = Instant.now().minusSeconds( 60 ).toString();
 		String[] messages = { "World backup 1/1 by a@b.c on 2026-12-30", "Endershare: DCV05 is hosting", "World backup: joined, keeping the world of the running host",
-				"World back to the copy of 2026-12-29T10:00:00Z (abc1234)" };
+				"World back to the copy of 2026-12-29T10:00:00Z (abc1234)", "World backup 1/2 by a@b.c on 2026-12-30", "World backup 2/2 by a@b.c on 2026-12-30" };
 		StringBuilder commits = new StringBuilder( "[" );
 		for( int index = 0; index < messages.length; index++ )
 			commits.append( index == 0 ? "" : "," ).append( "{\"sha\":\"sha" ).append( index ).append( "\",\"commit\":{\"message\":\"" ).append( messages[index] )
@@ -175,7 +289,7 @@ class WorldCopiesTest
 		System.setProperty( "endershare.githubApiBase", "http://127.0.0.1:" + api.getAddress().getPort() );
 		try
 		{
-			assertEquals( List.of( "sha0", "sha3" ), WorldCopies.of( "DCV05/farmland_mc" ).stream().map( WorldCopies.Copy::commit ).toList() );
+			assertEquals( List.of( "sha0", "sha3", "sha5" ), WorldCopies.of( "DCV05/farmland_mc" ).stream().map( WorldCopies.Copy::commit ).toList() );
 		}
 		finally
 		{

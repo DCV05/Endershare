@@ -1444,7 +1444,16 @@ public final class GitUtils
 		// fallos de red o exito. El cuerpo real tiene varios returns
 		try
 		{
-			return commitAndPushInternal( repoDirectory, isServerStopping, hostAuthority );
+			BackupPushResult result = commitAndPushInternal( repoDirectory, isServerStopping, hostAuthority );
+			// Venga de donde venga la copia (jugando, al parar, al reintentar), si GitHub la
+			// tiene ya no hay nada que avisar de este mundo
+			boolean isOpenWorld = MainFrame.serverOpenedDirectory != null && MainFrame.serverOpenedDirectory.toPath().equals( repoDirectory );
+			if( result.success() && isOpenWorld )
+			{
+				app.WorldHealth.current().copied();
+				app.WorldHealth.current().settle( app.WorldHealth.Kind.NOT_THE_HOST );
+			}
+			return result;
 		}
 		finally
 		{
@@ -1478,6 +1487,20 @@ public final class GitUtils
 
 		// Una carpeta a medias tiene en el disco una mezcla de dos partidas: no es un
 		// mundo que copiar, tenga quien tenga el candado
+		try (Git git = Git.open( repoDirectory.toFile() ))
+		{
+			WorldCopies.finishInterrupted( git );
+		}
+		catch( org.eclipse.jgit.errors.RepositoryNotFoundException firstTime )
+		{
+			// Todavia no hay repositorio: no hay nada a medias
+		}
+		catch( Exception halfway )
+		{
+			app.Log.event( "GIT_BACKUP", "No se pudo deshacer una vuelta a mitad en " + repoDirectory, halfway );
+			app.Failure failure = app.Failure.of( halfway );
+			return new BackupPushResult( false, 0, (tr( "The copy could not be finished: {0}.", failure.what() ) + " " + failure.todo()).trim(), failure );
+		}
 		if( hasInterruptedRebase( repoDirectory ) )
 		{
 			return new BackupPushResult( false, 0,
@@ -1540,7 +1563,7 @@ public final class GitUtils
 			// arbol limpio se ahorra el recorrido completo
 			GitBackupPreflight.Result preflight = GitBackupPreflight.inspect( repoDirectory );
 			if( !preflight.safe() )
-				return new BackupPushResult( false, 0, preflight.message() );
+				return new BackupPushResult( false, 0, preflight.message(), app.Failure.DOES_NOT_FIT );
 
 			Map<String, GitBackupPreflight.FileEntry> existingFiles = new HashMap<>();
 			for( GitBackupPreflight.FileEntry file : preflight.files() )
@@ -2155,6 +2178,8 @@ public final class GitUtils
 		{
 			Thread once = new Thread( GitUtils::copyWhilePlaying, "endershare-copy-now" );
 			once.setDaemon( true );
+			// La parada espera por este hilo igual que por el de las automaticas
+			autoSaveProcess = once;
 			once.start();
 		}
 	}
@@ -2202,11 +2227,13 @@ public final class GitUtils
 				// Pase lo que pase, el server recupera su guardado normal
 				ForgeUtils.sendCommand( "/save-on", MainFrame.serverProcess, MainFrame.serverWriter );
 			}
-			if( copy.success() )
-				health.copied();
+			// Pulsar «parar» corta la espera: no es un fallo, y la copia de parada viene detras
+			if( Thread.currentThread().isInterrupted() )
+				return false;
 			// Si el mundo ya es de otro, eso es lo que hay que leer, y no «la copia ha fallado»
-			else if( !health.has( app.WorldHealth.Kind.NOT_THE_HOST ) )
-				health.copyFailed( copy.failure() == null ? app.Failure.UNKNOWN : copy.failure() );
+			if( !copy.success() && !health.has( app.WorldHealth.Kind.NOT_THE_HOST ) )
+				health.copyFailed( copy.failure() == null ? app.Failure.UNKNOWN : copy.failure(),
+						copy.failure() == app.Failure.DOES_NOT_FIT ? copy.message() : null );
 			if( MainFrame.window != null )
 			{
 				MainFrame.window.appendDashboardActivity( copy.success()
@@ -2215,6 +2242,58 @@ public final class GitUtils
 			}
 			return copy.success();
 		}
+	}
+
+	/**
+	 * Con el mundo ya parado: los ficheros que otro programa cambió por debajo
+	 * vuelven a como estaban en la última copia. Lo que escribió el servidor en
+	 * ellos se fue con los borrados, y subir los de fuera taparía la última buena.
+	 * Los de fuera se guardan aparte, por si los puso alguien a propósito.
+	 *
+	 * @return cuántos han vuelto
+	 */
+	public static int putBackChangedFiles( Path server )
+	{
+		int result = 0;
+		List<Path> replaced = app.WorldFileGuard.replaced();
+		if( replaced.isEmpty() )
+			return 0;
+		try (Git git = Git.open( server.toFile() ))
+		{
+			Path aside = app.AppPaths.dataFile( "changed-files" ).resolve( Long.toString( System.currentTimeMillis() ) );
+			Set<String> copied = trackedPaths( git );
+			List<String> wanted = new ArrayList<>();
+			for( Path file : replaced )
+			{
+				String path = portablePath( server.relativize( file ) );
+				if( !copied.contains( path ) )
+					continue;
+				if( Files.exists( file ) )
+				{
+					Files.createDirectories( aside.resolve( path ).getParent() );
+					Files.copy( file, aside.resolve( path ), java.nio.file.StandardCopyOption.REPLACE_EXISTING );
+				}
+				wanted.add( path );
+			}
+			if( !wanted.isEmpty() )
+				git.checkout().setStartPoint( "HEAD" ).addPaths( wanted ).call();
+			result = wanted.size();
+			app.Log.event( "WORLD_GUARD", "Vuelven a la ultima copia " + wanted + "; los que habia, en " + aside );
+		}
+		catch( Exception notPutBack )
+		{
+			app.Log.event( "WORLD_GUARD", "No se pudieron devolver los ficheros cambiados de " + server, notPutBack );
+		}
+		return result;
+	}
+
+	private static Set<String> trackedPaths( Git git ) throws IOException
+	{
+		Set<String> result = new java.util.HashSet<>();
+		org.eclipse.jgit.dircache.DirCache index = git.getRepository().readDirCache();
+		for( int entry = 0; entry < index.getEntryCount(); entry++ )
+			result.add( index.getEntry( entry ).getPathString() );
+		return result;
 	}
 
 	/** Un disco lleno corta la copia a medias y también lo que escribe Minecraft: se dice antes. */
@@ -2389,6 +2468,7 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
+				WorldCopies.finishInterrupted( git );
 				removeAbandonedLocks( git.getRepository() );
 				// Con HEAD suelto no hay rama que comparar. Se dice lo que es: una copia
 				// que hay que apartar antes de seguir
@@ -2793,6 +2873,7 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
+				WorldCopies.finishInterrupted( git );
 				removeAbandonedLocks( git.getRepository() );
 				leaveInterruptedRebase( git );
 				git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();

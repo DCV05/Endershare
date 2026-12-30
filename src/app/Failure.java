@@ -25,7 +25,7 @@ public enum Failure
 {
 
 	NO_NETWORK( true ), GITHUB_DOWN( true ), MINECRAFT_SILENT( true ), FILE_IN_USE( true ), UNKNOWN( true ),
-	SESSION_EXPIRED( false ), NO_ACCESS( false ), DISK_FULL( false ), OUT_OF_MEMORY( false );
+	SESSION_EXPIRED( false ), NO_ACCESS( false ), DISK_FULL( false ), OUT_OF_MEMORY( false ), DOES_NOT_FIT( false );
 
 	private final boolean passes;
 
@@ -52,6 +52,7 @@ public enum Failure
 			case NO_ACCESS -> tr( "this account cannot write in this world" );
 			case DISK_FULL -> tr( "this computer has run out of space" );
 			case OUT_OF_MEMORY -> tr( "Endershare has run out of memory" );
+			case DOES_NOT_FIT -> tr( "GitHub does not take this world as it is" );
 			case UNKNOWN -> tr( "the copy did not finish" );
 		};
 	}
@@ -66,6 +67,7 @@ public enum Failure
 			case NO_ACCESS -> tr( "Ask its owner to invite you again." );
 			case DISK_FULL -> tr( "Free some space and try again." );
 			case OUT_OF_MEMORY -> tr( "Close Endershare when you finish playing and open it again." );
+			case DOES_NOT_FIT -> tr( "Take out what is too big and try again." );
 			default -> "";
 		};
 	}
@@ -89,7 +91,8 @@ public enum Failure
 
 	private static Failure recognise( Throwable cause )
 	{
-		String message = String.valueOf( cause.getMessage() ).toLowerCase( Locale.ROOT );
+		// Sin la dirección: un repositorio que se llame «pepe401» no es una sesión caducada
+		String message = String.valueOf( cause.getMessage() ).replaceAll( "https?://\\S+", "" ).toLowerCase( Locale.ROOT );
 		Failure result = UNKNOWN;
 		if( cause instanceof OutOfMemoryError )
 			result = OUT_OF_MEMORY;
@@ -102,11 +105,13 @@ public enum Failure
 		else if( mentions( message, "408", "429", "500 ", "502", "503", "504", "timed out", "timeout" ) || cause instanceof SocketTimeoutException )
 			result = GITHUB_DOWN;
 		else if( cause instanceof UnknownHostException || cause instanceof ConnectException || cause instanceof NoRouteToHostException
-				|| cause instanceof SocketException || cause instanceof java.nio.channels.UnresolvedAddressException )
+				|| cause instanceof SocketException || cause instanceof javax.net.ssl.SSLException
+				|| cause instanceof java.nio.channels.UnresolvedAddressException )
 			result = NO_NETWORK;
 		// En Windows un fichero abierto por otro no se puede leer ni cambiar
 		else if( cause instanceof AccessDeniedException || cause instanceof FileSystemException && !(cause instanceof NoSuchFileException)
-				|| cause instanceof IOException && mentions( message, "being used by another process", "siendo utilizado por otro", "cannot lock" ) )
+				|| cause instanceof IOException && mentions( message, "used by another process", "locked a portion", "access is denied", "cannot lock",
+						"utilizado por otro proceso", "bloqueada una parte", "acceso denegado" ) )
 			result = FILE_IN_USE;
 		return result;
 	}

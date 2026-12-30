@@ -1608,7 +1608,7 @@ public final class MinecraftDashboard extends JPanel
 	/** Con el mundo en marcha mandan las copias que se hacen mientras se juega, no como quedo la de arrancar. */
 	private boolean copiesFailing()
 	{
-		return state.phase() == Phase.ONLINE && health.copies().failing();
+		return state.phase() == Phase.ONLINE && health.isBehind();
 	}
 
 	private String copyWord()
@@ -1620,8 +1620,7 @@ public final class MinecraftDashboard extends JPanel
 	{
 		if( !copiesFailing() )
 			return syncStatus();
-		return health.lines().stream().filter( line -> line.kind() == app.WorldHealth.Kind.COPY )
-				.map( line -> HealthBanner.status( line.severity() ) ).findFirst().orElse( Status.WARN );
+		return health.isSerious() ? Status.BAD : Status.WARN;
 	}
 
 	/** Sigue los avisos de un mundo; las pruebas le dan los suyos. */

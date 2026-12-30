@@ -68,9 +68,15 @@ public final class WorldHealth
 	 * @param last         última que confirmó GitHub, o null
 	 * @param failingSince primer fallo desde entonces, o null si van bien
 	 * @param next         cuándo toca la siguiente, o null si no hay ninguna puesta
+	 * @param told         lo que hay que leer cuando la causa sola no basta: qué fichero no cabe
 	 */
-	public record Copies( Instant last, Instant failingSince, Failure failure, Instant next )
+	public record Copies( Instant last, Instant failingSince, Failure failure, Instant next, String told )
 	{
+		Copies( Instant last, Instant failingSince, Failure failure, Instant next )
+		{
+			this( last, failingSince, failure, next, null );
+		}
+
 		public boolean failing()
 		{
 			return failingSince != null;
@@ -127,7 +133,7 @@ public final class WorldHealth
 		synchronized( this )
 		{
 			raised.keySet().removeAll( EnumSet.of( Kind.CHANGED_BELOW, Kind.LITTLE_SPACE ) );
-			copies = new Copies( copies.last(), copies.failingSince(), copies.failure(), null );
+			copies = new Copies( copies.last(), copies.failingSince(), copies.failure(), null, copies.told() );
 		}
 		tell();
 	}
@@ -144,10 +150,15 @@ public final class WorldHealth
 
 	public void copyFailed( Failure failure )
 	{
+		copyFailed( failure, null );
+	}
+
+	public void copyFailed( Failure failure, String told )
+	{
 		synchronized( this )
 		{
 			Instant since = copies.failing() ? copies.failingSince() : clock.get();
-			copies = new Copies( copies.last(), since, failure, copies.next() );
+			copies = new Copies( copies.last(), since, failure, copies.next(), told );
 		}
 		tell();
 	}
@@ -156,7 +167,7 @@ public final class WorldHealth
 	{
 		synchronized( this )
 		{
-			copies = new Copies( copies.last(), copies.failingSince(), copies.failure(), next );
+			copies = new Copies( copies.last(), copies.failingSince(), copies.failure(), next, copies.told() );
 		}
 		tell();
 	}
@@ -195,6 +206,12 @@ public final class WorldHealth
 		return raised.containsKey( kind );
 	}
 
+	/** Lo que se juega no esta llegando a GitHub, falle la copia o no se llegue ni a intentar. */
+	public synchronized boolean isBehind()
+	{
+		return copies.failing() || raised.containsKey( Kind.CHANGED_BELOW ) || raised.containsKey( Kind.NOT_THE_HOST );
+	}
+
 	/** Se esta perdiendo algo, o se va a perder: nada de esto puede ir al lado de un «todo bien». */
 	public boolean isSerious()
 	{
@@ -222,10 +239,11 @@ public final class WorldHealth
 				.compareTo( TOO_LONG_WITHOUT_COPY ) >= 0;
 		// Primero la causa, que es lo que decide que hacer; luego desde cuando y que pasa ahora
 		String cause = failure.what();
-		StringBuilder what = new StringBuilder( cause.substring( 0, 1 ).toUpperCase() ).append( cause.substring( 1 ) ).append( '.' );
+		StringBuilder what = new StringBuilder( copies.told() != null ? copies.told()
+				: cause.substring( 0, 1 ).toUpperCase() + cause.substring( 1 ) + "." );
 		if( copies.last() != null )
 			what.append( ' ' ).append( tr( "Last copy {0}.", When.soon( copies.last() ) ) );
-		if( !failure.todo().isEmpty() )
+		if( !failure.todo().isEmpty() && copies.told() == null )
 			what.append( ' ' ).append( failure.todo() );
 		if( failure.passes() )
 			what.append( ' ' ).append( copies.next() == null ? tr( "The world is safe on this computer." )

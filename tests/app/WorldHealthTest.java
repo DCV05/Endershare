@@ -88,6 +88,14 @@ class WorldHealthTest
 	}
 
 	@Test
+	void whatDoesNotFitSaysWhichFile()
+	{
+		health.copyFailed( Failure.DOES_NOT_FIT, "world/mapa.zip pasa de 100 MiB." );
+		assertTrue( health.lines().get( 0 ).what().startsWith( "world/mapa.zip pasa de 100 MiB." ), health.lines().get( 0 ).what() );
+		assertEquals( Severity.SERIOUS, health.lines().get( 0 ).severity() );
+	}
+
+	@Test
 	void whatCanBeLostGoesFirstAndANewGameStartsClean()
 	{
 		health.raise( Kind.OTHER_COPY, Severity.NOTICE, Remedy.UNDERSTOOD, () -> "otra copia" );

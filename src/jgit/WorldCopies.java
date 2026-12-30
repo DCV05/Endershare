@@ -5,6 +5,7 @@ import static app.Texts.tr;
 import java.io.IOException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -16,8 +17,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
@@ -41,13 +45,21 @@ public final class WorldCopies
 
 	// ---- FASE 1 — Contratos --------------------------------------------------
 
-	/** Así empiezan los commits que son un mundo entero, y no el fichero de hosting ni una unión. */
-	private static final List<String> COPY_MESSAGES = List.of( "World backup ", "World back to " );
-	private static final int DAYS_BACK = 14;
+	/** «World backup 1/2»: un mundo grande se sube por partes, y solo la última es un mundo entero. */
+	private static final Pattern COPY   = Pattern.compile( "World backup (\\d+)/(\\d+) .*", Pattern.DOTALL );
+	private static final String RETURN  = "World back to ";
+	private static final int DAYS_BACK  = 14;
 
-	/** @param who el nombre con el que se subió */
-	public record Copy( String commit, Instant at, String who )
+	/**
+	 * @param who    el nombre con el que se subió
+	 * @param isBack si es una vuelta a otra copia y no una partida
+	 */
+	public record Copy( String commit, Instant at, String who, boolean isBack )
 	{
+		public Copy( String commit, Instant at, String who )
+		{
+			this( commit, at, who, false );
+		}
 	}
 
 	private WorldCopies()
@@ -77,8 +89,8 @@ public final class WorldCopies
 				List<Copy> before = ask( repoFullName, token, "per_page=10&until=" + dayEnds );
 				if( before.isEmpty() )
 					break;
-				found.add( before.get( 0 ) );
-				oldest = dayOf( before.get( 0 ) );
+				found.addAll( before.get( 0 ).isBack() ? before.subList( 0, Math.min( 2, before.size() ) ) : before.subList( 0, 1 ) );
+				oldest = dayOf( found.get( found.size() - 1 ) );
 			}
 		}
 		return thin( found, Instant.now() );
@@ -92,8 +104,16 @@ public final class WorldCopies
 	static List<Copy> thin( List<Copy> copies, Instant now )
 	{
 		Map<String, Copy> chosen = new LinkedHashMap<>();
+		boolean leftBehind = false;
 		for( Copy copy : copies )
 		{
+			// Al volver se promete que el mundo de ese momento se queda en la lista: es a
+			// donde irá quien se arrepienta, caiga en la hora que caiga
+			if( leftBehind )
+				chosen.put( copy.commit(), copy );
+			leftBehind = copy.isBack();
+			if( chosen.containsKey( copy.commit() ) )
+				continue;
 			Duration age = Duration.between( copy.at(), now );
 			String moment = copy.at().atZone( ZoneId.systemDefault() ).toString();
 			String slot = age.toMinutes() < 60 ? copy.commit() : age.toHours() < 24 ? moment.substring( 0, 13 ) : moment.substring( 0, 10 );
@@ -115,42 +135,57 @@ public final class WorldCopies
 		{
 			String message = commit.path( "commit" ).path( "message" ).asText( "" );
 			JsonNode author = commit.path( "commit" ).path( "author" );
-			if( COPY_MESSAGES.stream().anyMatch( message::startsWith ) && !message.startsWith( "World backup: " ) )
-				result.add( new Copy( commit.path( "sha" ).asText(), Instant.parse( author.path( "date" ).asText() ), author.path( "name" ).asText() ) );
+			Matcher copy = COPY.matcher( message );
+			boolean back = message.startsWith( RETURN );
+			if( back || copy.matches() && copy.group( 1 ).equals( copy.group( 2 ) ) )
+				result.add( new Copy( commit.path( "sha" ).asText(), Instant.parse( author.path( "date" ).asText() ), author.path( "name" ).asText(), back ) );
 		}
 		return result;
 	}
 
 	// ---- FASE 3 — Volver -----------------------------------------------------
 
+	/** Deja dicho en la carpeta, antes de tocarla, qué se estaba haciendo y cómo deshacerlo. */
+	private static final String MARK = "endershare-going-back";
+	private static final String THIS_RUN = ProcessHandle.current().pid() + " " + ProcessHandle.current().info().startInstant().orElse( Instant.EPOCH );
+
 	/**
 	 * Pone el mundo de una copia encima de la última y lo sube. Quien llama tiene
 	 * el mundo parado, alineado con GitHub y a su nombre.
 	 *
-	 * <p>Si algo falla a mitad, la carpeta vuelve a la última copia confirmada: o
-	 * se vuelve del todo o no se ha tocado nada.</p>
+	 * <p>Primero se copia lo que haya en el disco: tras un apagón, la última hora
+	 * jugada solo está ahí. Después, o se vuelve del todo o la carpeta queda como
+	 * estaba, también si se va la luz a mitad ({@link #finishInterrupted}).</p>
 	 */
 	public static GitUtils.BackupPushResult goBackTo( Path server, Copy copy )
 	{
+		GitUtils.BackupPushResult saved = GitUtils.commitAndPush( server, false, true );
+		if( !saved.success() )
+			return new GitUtils.BackupPushResult( false, 0, tr( "First the world of now has to be copied, and it could not be. {0}", saved.message() ), saved.failure() );
+
 		GitUtils.BackupPushResult result;
 		try (Git git = Git.open( server.toFile() ))
 		{
 			Map<String, String> user = TokenStore.getSavedUserData();
 			UsernamePasswordCredentialsProvider credentials = new UsernamePasswordCredentialsProvider( user.get( "nickname" ), user.get( "token" ) );
-			ObjectId head = git.getRepository().resolve( "HEAD" );
+			Repository repo  = git.getRepository();
+			ObjectId head    = repo.resolve( "HEAD" );
+			RevCommit target = fetched( git, credentials, copy.commit() );
+			Path mark        = repo.getDirectory().toPath().resolve( MARK );
+			Files.writeString( mark, THIS_RUN + "\n" + head.name() + "\n" + target.name() + "\n" );
 			result = null;
 			try
 			{
-				RevCommit target = fetched( git, credentials, copy.commit() );
 				putWorldBack( git, target );
 				git.commit().setAuthor( user.get( "nickname" ), user.get( "email" ) ).setCommitter( user.get( "nickname" ), user.get( "email" ) )
-						.setMessage( "World back to the copy of " + copy.at() + " (" + copy.commit().substring( 0, 7 ) + ")" ).call();
+						.setMessage( RETURN + "the copy of " + copy.at() + " (" + copy.commit().substring( 0, 7 ) + ")" ).call();
 				result = GitUtils.pushConfirmed( git, credentials );
 			}
 			finally
 			{
 				if( result == null || !result.success() )
-					git.reset().setMode( org.eclipse.jgit.api.ResetCommand.ResetType.HARD ).setRef( head.name() ).call();
+					undo( git, head, target );
+				Files.deleteIfExists( mark );
 			}
 		}
 		catch( Exception goingBackFailed )
@@ -162,13 +197,53 @@ public final class WorldCopies
 		return result;
 	}
 
+	/**
+	 * Si la aplicación murió a mitad de una vuelta, la deshace. Lo llama todo lo
+	 * que compara o copia una carpeta: lo que hay en el disco es la mezcla de dos
+	 * mundos, y nadie puede tomarlo por el de ahora.
+	 */
+	static void finishInterrupted( Git git ) throws IOException, GitAPIException
+	{
+		Repository repo = git.getRepository();
+		Path mark       = repo.getDirectory().toPath().resolve( MARK );
+		if( !Files.exists( mark ) )
+			return;
+		List<String> lines = Files.readAllLines( mark );
+		// La de ahora mismo no está interrumpida: sigue en otro hilo
+		if( lines.size() >= 3 && lines.get( 0 ).equals( THIS_RUN ) )
+			return;
+		if( lines.size() >= 3 )
+		{
+			// Quien puso ese cerrojo es el proceso que murió: no hay que esperar a que caduque
+			Files.deleteIfExists( repo.getDirectory().toPath().resolve( "index.lock" ) );
+			try (RevWalk walk = new RevWalk( repo ))
+			{
+				undo( git, ObjectId.fromString( lines.get( 1 ) ), walk.parseCommit( ObjectId.fromString( lines.get( 2 ) ) ) );
+			}
+			app.Log.event( "GIT_BACKUP", "Una vuelta a otra copia se quedo a mitad en " + repo.getDirectory() + ": deshecha" );
+		}
+		Files.deleteIfExists( mark );
+	}
+
+	/** Todo como en {@code head}, y fuera lo que solo existía en la copia a la que se iba. */
+	private static void undo( Git git, ObjectId head, RevCommit target ) throws IOException, GitAPIException
+	{
+		Repository repo = git.getRepository();
+		git.reset().setMode( org.eclipse.jgit.api.ResetCommand.ResetType.HARD ).setRef( head.name() ).call();
+		try (RevWalk walk = new RevWalk( repo ))
+		{
+			for( String path : differences( repo, walk.parseCommit( head ), target ).onlyInTarget() )
+				Files.deleteIfExists( repo.getWorkTree().toPath().resolve( path ) );
+		}
+	}
+
 	/** Un mundo descargado trae solo la última copia: la que se pide puede no estar aquí todavía. */
 	private static RevCommit fetched( Git git, UsernamePasswordCredentialsProvider credentials, String commit ) throws Exception
 	{
 		Repository repo = git.getRepository();
 		ObjectId id = ObjectId.fromString( commit );
 		if( !repo.getObjectDatabase().has( id ) )
-			git.fetch().setCredentialsProvider( credentials ).setDepth( 1 )
+			git.fetch().setCredentialsProvider( credentials ).setTimeout( GitUtils.REMOTE_GIT_TIMEOUT_SECONDS ).setDepth( 1 )
 					.setRefSpecs( new RefSpec( commit + ":refs/endershare/wanted" ) )
 					.setProgressMonitor( app.TransferProgress.monitorFor( tr( "Downloading that copy" ) ) ).call();
 		try (RevWalk walk = new RevWalk( repo ))
@@ -184,15 +259,39 @@ public final class WorldCopies
 	private static void putWorldBack( Git git, RevCommit target ) throws Exception
 	{
 		Repository repo = git.getRepository();
-		List<String> changed = new ArrayList<>();
-		List<String> gone    = new ArrayList<>();
-		try (RevWalk walk = new RevWalk( repo ); TreeWalk files = new TreeWalk( repo ))
+		if( worldFolders( repo, target ).isEmpty() )
+			throw new IOException( "That copy has no world" );
+		Differences between;
+		try (RevWalk walk = new RevWalk( repo ))
 		{
-			RevCommit now = walk.parseCommit( repo.resolve( "HEAD" ) );
-			Set<String> worlds = new LinkedHashSet<>( worldFolders( repo, target ) );
-			worlds.addAll( worldFolders( repo, now ) );
-			if( worldFolders( repo, target ).isEmpty() )
-				throw new IOException( "That copy has no world" );
+			between = differences( repo, walk.parseCommit( repo.resolve( "HEAD" ) ), target );
+		}
+		List<String> wanted = new ArrayList<>( between.inBoth() );
+		wanted.addAll( between.onlyInTarget() );
+		if( wanted.isEmpty() && between.onlyNow().isEmpty() )
+			throw new IOException( "That copy is the world of now" );
+		if( !wanted.isEmpty() )
+			git.checkout().setStartPoint( target.name() ).addPaths( wanted ).call();
+		if( !between.onlyNow().isEmpty() )
+		{
+			var remove = git.rm();
+			between.onlyNow().forEach( remove::addFilepattern );
+			remove.call();
+		}
+	}
+
+	/** Ficheros del mundo que cambian entre ahora y la copia; los iguales no salen. */
+	private record Differences( List<String> inBoth, List<String> onlyNow, List<String> onlyInTarget )
+	{
+	}
+
+	private static Differences differences( Repository repo, RevCommit now, RevCommit target ) throws IOException
+	{
+		Differences result = new Differences( new ArrayList<>(), new ArrayList<>(), new ArrayList<>() );
+		Set<String> worlds = new LinkedHashSet<>( worldFolders( repo, target ) );
+		worlds.addAll( worldFolders( repo, now ) );
+		try (TreeWalk files = new TreeWalk( repo ))
+		{
 			files.addTree( now.getTree() );
 			files.addTree( target.getTree() );
 			files.setRecursive( true );
@@ -200,20 +299,15 @@ public final class WorldCopies
 			while( files.next() )
 			{
 				String path = files.getPathString();
-				if( worlds.stream().anyMatch( world -> path.startsWith( world + "/" ) ) )
-					(files.getRawMode( 1 ) == 0 ? gone : changed).add( path );
+				if( worlds.stream().noneMatch( world -> path.startsWith( world + "/" ) ) )
+					continue;
+				if( files.getRawMode( 1 ) == 0 )
+					result.onlyNow().add( path );
+				else
+					(files.getRawMode( 0 ) == 0 ? result.onlyInTarget() : result.inBoth()).add( path );
 			}
 		}
-		if( changed.isEmpty() && gone.isEmpty() )
-			throw new IOException( "That copy is the world of now" );
-		if( !changed.isEmpty() )
-			git.checkout().setStartPoint( target.name() ).addPaths( changed ).call();
-		if( !gone.isEmpty() )
-		{
-			var remove = git.rm();
-			gone.forEach( remove::addFilepattern );
-			remove.call();
-		}
+		return result;
 	}
 
 	/** Una carpeta es un mundo si tiene level.dat: el principal y, en algunos servidores, uno por dimensión. */

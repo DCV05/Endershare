@@ -238,6 +238,86 @@ class GitUtilsAutoSaveTest
 		}
 	}
 
+	/** Pulsar «parar» corta la espera del guardado: no es un fallo que contar. */
+	@Test
+	void stoppingInTheMiddleOfACopyLeavesNoNotice() throws Exception
+	{
+		int before = GitUtils.autoSaveSecondsInterval;
+		GitUtils.autoSaveSecondsInterval = 3600;
+		GitUtils.saveConfirmationTimeoutSeconds = 30;
+		MainFrame.serverIsOn = true;
+		app.WorldHealth.current().worldOpened();
+		try
+		{
+			GitUtils.activeAutoSave();
+			Thread.sleep( 200 );
+			GitUtils.copyNow();
+			for( int tries = 0; tries < 50 && !capturedCommands.toString().contains( "/save-all flush" ); tries++ )
+				Thread.sleep( 100 );
+			GitUtils.stopAutoSaveAndWait();
+			assertFalse( app.WorldHealth.current().copies().failing() );
+			assertTrue( capturedCommands.toString().contains( "/save-on" ) );
+		}
+		finally
+		{
+			GitUtils.stopAutoSaveAndWait();
+			GitUtils.autoSaveSecondsInterval = before;
+			MainFrame.serverIsOn = false;
+			app.WorldHealth.current().worldOpened();
+		}
+	}
+
+	/** Falla la ultima automatica, se para, y la copia de parada si entra: el aviso ya no dice nada. */
+	@Test
+	void anyCopyThatGetsThroughTakesTheNoticeAway() throws Exception
+	{
+		java.nio.file.Path remote = temporaryDirectory.resolve( "github.git" );
+		org.eclipse.jgit.api.Git.init().setBare( true ).setDirectory( remote.toFile() ).call().close();
+		java.nio.file.Path server = MainFrame.serverOpenedDirectory.toPath();
+		Files.createDirectories( server.resolve( "world" ) );
+		Files.writeString( server.resolve( "world/level.dat" ), "level" );
+		assertTrue( GitUtils.createRepoInPath( server ) );
+		assertTrue( GitUtils.linkLocalRepoToExternal( remote.toUri().toString(), "unused", server ) );
+		app.WorldHealth.current().copyFailed( app.Failure.GITHUB_DOWN );
+		app.WorldHealth.current().raise( app.WorldHealth.Kind.NOT_THE_HOST, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.STOP_WORLD, () -> "de otro" );
+
+		Files.writeString( server.resolve( "world/level.dat" ), "level 2" );
+		assertTrue( GitUtils.commitAndPush( server, true, true ).success() );
+
+		assertTrue( app.WorldHealth.current().lines().isEmpty(), app.WorldHealth.current().lines().toString() );
+	}
+
+	/** Al parar, lo que otro cambio por debajo vuelve a la ultima copia en vez de subirse encima. */
+	@Test
+	void filesChangedBelowGoBackToTheLastCopyWhenStopping() throws Exception
+	{
+		java.nio.file.Path server = MainFrame.serverOpenedDirectory.toPath();
+		java.nio.file.Path region = Files.createDirectories( server.resolve( "world/region" ) ).resolve( "r.0.0.mca" );
+		Files.writeString( server.resolve( "world/level.dat" ), "level" );
+		Files.writeString( region, "la ultima copia buena" );
+		assertTrue( GitUtils.createRepoInPath( server ) );
+		try (org.eclipse.jgit.api.Git git = org.eclipse.jgit.api.Git.open( server.toFile() ))
+		{
+			git.add().addFilepattern( "." ).call();
+			git.commit().setMessage( "World backup 1/1" ).setAuthor( "h", "h@x" ).setCommitter( "h", "h@x" ).call();
+		}
+		app.WorldFileGuard.remember( server );
+		Files.move( Files.writeString( server.resolve( "otro" ), "llegado de fuera" ), region, java.nio.file.StandardCopyOption.REPLACE_EXISTING );
+		try
+		{
+			assertTrue( GitUtils.putBackChangedFiles( server ) == 1 );
+			assertTrue( "la ultima copia buena".equals( Files.readString( region ) ) );
+			try (java.util.stream.Stream<java.nio.file.Path> kept = Files.walk( temporaryDirectory.resolve( "data/changed-files" ) ))
+			{
+				assertTrue( kept.anyMatch( file -> file.endsWith( "world/region/r.0.0.mca" ) ), "lo de fuera se guarda aparte" );
+			}
+		}
+		finally
+		{
+			app.WorldFileGuard.forget();
+		}
+	}
+
 	@Test
 	void flushConfirmationOnlyReactsToTheSavedTheGameLine() throws Exception
 	{
