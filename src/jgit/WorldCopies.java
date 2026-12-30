@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -228,7 +230,11 @@ public final class WorldCopies
 			GOING.add( gitFolder );
 			try
 			{
-				Files.writeString( mark, runOf( ProcessHandle.current() ) + "\n" + head.name() + "\n" + target.name() + "\n" );
+				// Entera o nada: una marca cortada por un apagon no diria a que hay que volver
+				Path draft = gitFolder.resolve( MARK + ".new" );
+				Files.writeString( draft, runOf( ProcessHandle.current() ) + "\n" + head.name() + "\n" + target.name() + "\n",
+						StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE, StandardOpenOption.SYNC );
+				Files.move( draft, mark, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING );
 				putWorldBack( git, target );
 				git.commit().setAuthor( user.get( "nickname" ), user.get( "email" ) ).setCommitter( user.get( "nickname" ), user.get( "email" ) )
 						.setMessage( RETURN + "the copy of " + copy.at() + " (" + copy.commit().substring( 0, 7 ) + ")" ).call();
@@ -297,32 +303,32 @@ public final class WorldCopies
 			return;
 		if( GOING.contains( gitFolder ) )
 			throw new StillGoingBack();
+		// Aunque llegue vacia o cortada dice lo principal, que el disco es una mezcla: lo que
+		// falte se suple con la ultima copia hecha aqui
 		List<String> lines = Files.readAllLines( mark );
-		if( lines.size() >= 3 )
+		String owner       = lines.isEmpty() ? "" : lines.get( 0 );
+		ObjectId head      = lines.size() > 1 && ObjectId.isId( lines.get( 1 ) ) ? ObjectId.fromString( lines.get( 1 ) ) : repo.resolve( "HEAD" );
+		RevCommit target   = lines.size() > 2 && ObjectId.isId( lines.get( 2 ) ) ? commitOrNull( repo, ObjectId.fromString( lines.get( 2 ) ) ) : null;
+		boolean isOurs     = owner.equals( runOf( ProcessHandle.current() ) );
+		if( !isOurs && isAlive( owner ) )
+			throw new StillGoingBack();
+		// Quien puso ese cerrojo es el proceso que murió: no hay que esperar a que caduque
+		if( !isOurs )
+			Files.deleteIfExists( gitFolder.resolve( "index.lock" ) );
+		if( isStillThere( repo, head ) )
 		{
-			String owner  = lines.get( 0 );
-			boolean isOurs = owner.equals( runOf( ProcessHandle.current() ) );
-			if( !isOurs && isAlive( owner ) )
-				throw new StillGoingBack();
-			// Quien puso ese cerrojo es el proceso que murió: no hay que esperar a que caduque
-			if( !isOurs )
-				Files.deleteIfExists( gitFolder.resolve( "index.lock" ) );
-			ObjectId head = ObjectId.fromString( lines.get( 1 ) );
-			if( isStillThere( repo, head ) )
-			{
-				keepWhatIsOnDisk( git );
-				undo( git, head, commitOrNull( repo, ObjectId.fromString( lines.get( 2 ) ) ) );
-				app.Log.event( "GIT_BACKUP", "Una vuelta a otra copia se quedo a mitad en " + gitFolder + ": deshecha" );
-			}
-			else
-				app.Log.event( "GIT_BACKUP", "Marca de una vuelta antigua en " + gitFolder + ": ya se ha copiado encima, no se deshace nada" );
+			keepWhatIsOnDisk( git );
+			undo( git, head, target );
+			app.Log.event( "GIT_BACKUP", "Una vuelta a otra copia se quedo a mitad en " + gitFolder + ": deshecha" );
 		}
+		else
+			app.Log.event( "GIT_BACKUP", "Marca de una vuelta antigua en " + gitFolder + ": ya se ha copiado encima, no se deshace nada" );
 		Files.deleteIfExists( mark );
 	}
 
 	private static boolean isAlive( String run )
 	{
-		return ProcessHandle.of( Long.parseLong( run.substring( 0, run.indexOf( ' ' ) ) ) )
+		return run.matches( "\\d{1,18} .+" ) && ProcessHandle.of( Long.parseLong( run.substring( 0, run.indexOf( ' ' ) ) ) )
 				.filter( process -> process.isAlive() && runOf( process ).equals( run ) ).isPresent();
 	}
 

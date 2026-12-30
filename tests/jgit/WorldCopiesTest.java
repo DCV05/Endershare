@@ -268,6 +268,29 @@ class WorldCopiesTest
 		assertFalse( Files.exists( server.resolve( ".git/endershare-going-back" ) ) );
 	}
 
+	/** Un apagon justo al empezar: la marca esta, pero vacia o a medio escribir. */
+	@Test
+	void aMarkCutShortStillPutsTheWorldRight() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		write( "world/region/r.7.7.mca", "borrada el martes" );
+		copy();
+		write( "world/level.dat", "martes" );
+		Files.delete( server.resolve( "world/region/r.7.7.mca" ) );
+		WorldCopies.Copy tuesday = copy();
+		for( String mark : List.of( "", "12 1970", "12 1970-01-01T00:00:01Z\n" + tuesday.commit() + "\nabc" ) )
+		{
+			write( "world/level.dat", "lunes" );
+			write( "world/region/r.7.7.mca", "borrada el martes" );
+			Files.writeString( server.resolve( ".git/endershare-going-back" ), mark );
+
+			assertTrue( GitUtils.commitAndPush( server, false, true ).success(), mark );
+
+			assertEquals( "martes", Files.readString( downloaded().resolve( "world/level.dat" ) ), mark );
+			assertFalse( Files.exists( server.resolve( "world/region/r.7.7.mca" ) ), mark );
+		}
+	}
+
 	@Test
 	void anotherWindowGoingBackIsLeftAlone() throws Exception
 	{

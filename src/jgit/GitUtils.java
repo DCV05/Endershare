@@ -2261,9 +2261,12 @@ public final class GitUtils
 	{
 		app.Failure result = null;
 		app.WorldHealth health = app.WorldHealth.current();
+		List<Path> changed = List.of();
 		try
 		{
-			int putBack = putBackChangedFiles( server );
+			changed     = app.WorldFileGuard.toPutBack( server );
+			int putBack = putBackChangedFiles( server, changed );
+			app.WorldFileGuard.nothingPending( server );
 			app.WorldFileGuard.forget();
 			health.settle( app.WorldHealth.Kind.CHANGED_BELOW );
 			if( putBack > 0 )
@@ -2275,7 +2278,15 @@ public final class GitUtils
 		{
 			app.Log.event( "WORLD_GUARD", "No se pudieron devolver los ficheros cambiados de " + server, failed );
 			app.Failure why = app.Failure.of( failed );
-			app.WorldFileGuard.leavePending( server );
+			try
+			{
+				if( !changed.isEmpty() )
+					app.WorldFileGuard.leavePending( server, changed );
+			}
+			catch( IOException notWritten )
+			{
+				app.Log.event( "WORLD_GUARD", "No se pudo apuntar lo que falta por devolver en " + server, notWritten );
+			}
 			health.raise( app.WorldHealth.Kind.CHANGED_BELOW, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.RETRY_COPY, () -> notPutBack( why ) );
 			result = why;
 		}
@@ -2296,11 +2307,11 @@ public final class GitUtils
 	 * @return cuántos han vuelto
 	 * @throws Exception si alguno no ha podido volver
 	 */
-	static int putBackChangedFiles( Path server ) throws Exception
+	private static int putBackChangedFiles( Path server, List<Path> replaced ) throws Exception
 	{
 		int result = 0;
-		List<Path> replaced = app.WorldFileGuard.replaced();
-		if( replaced.isEmpty() )
+		// Sin repositorio no hay copia a la que volver ni nada que tapar en GitHub
+		if( replaced.isEmpty() || !Files.isDirectory( server.resolve( ".git" ) ) )
 			return 0;
 		try (Git git = Git.open( server.toFile() ))
 		{
@@ -2681,6 +2692,12 @@ public final class GitUtils
 			// Ni se compara ni se arranca: en el disco hay medio mundo de cada
 			app.Log.event( "GIT_BACKUP", "No se pudo deshacer una vuelta a mitad en " + repoPath, halfway );
 			return AlignmentResult.blocked( SyncState.DIVERGED, WorldCopies.halfway( halfway ) );
+		}
+		if( app.WorldFileGuard.isPending( repoPath ) )
+		{
+			app.Failure stillThere = settleChangedFiles( repoPath );
+			if( stillThere != null )
+				return AlignmentResult.blocked( SyncState.DIVERGED, notPutBack( stillThere ) );
 		}
 		SyncState state = syncState( repoPath );
 		AlignmentResult result;

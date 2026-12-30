@@ -3,10 +3,13 @@ package app;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
@@ -26,6 +29,9 @@ public final class WorldFileGuard
 {
 
 	private static final Map<Path, Object> known = new ConcurrentHashMap<>();
+	/** En disco: cerrar la aplicación no arregla los ficheros, y al reabrir se copiarían como buenos. */
+	private static final String PENDING = ".git/endershare-changed-below";
+	/** Y en memoria, por si el disco lleno que impidió devolverlos impide también apuntarlo. */
 	private static volatile Path owed = null;
 
 	private WorldFileGuard()
@@ -36,6 +42,14 @@ public final class WorldFileGuard
 	public static void remember( Path server )
 	{
 		forget();
+		try
+		{
+			nothingPending( server );
+		}
+		catch( IOException stillThere )
+		{
+			Log.event( "WORLD_GUARD", "No se pudo quitar la lista de ficheros pendientes de " + server, stillThere );
+		}
 		for( Path file : regionFiles( server ) )
 		{
 			Object identity = identityOf( file );
@@ -47,18 +61,35 @@ public final class WorldFileGuard
 	public static void forget()
 	{
 		known.clear();
-		owed = null;
 	}
 
-	/** El mundo ya está parado, pero sus ficheros cambiados no se han podido devolver todavía. */
-	public static void leavePending( Path server )
+	/** El mundo ya está parado, pero estos ficheros cambiados no se han podido devolver todavía. */
+	public static void leavePending( Path server, List<Path> files ) throws IOException
 	{
 		owed = server;
+		Files.write( server.resolve( PENDING ), files.stream().map( file -> server.relativize( file ).toString() ).toList(), StandardOpenOption.CREATE,
+				StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE, StandardOpenOption.SYNC );
 	}
 
 	public static boolean isPending( Path server )
 	{
-		return server.equals( owed );
+		return server.equals( owed ) || Files.exists( server.resolve( PENDING ) );
+	}
+
+	public static void nothingPending( Path server ) throws IOException
+	{
+		Files.deleteIfExists( server.resolve( PENDING ) );
+		owed = null;
+	}
+
+	/** Los que hay que devolver: los que quedaron pendientes y los cambiados desde que se arrancó. */
+	public static List<Path> toPutBack( Path server ) throws IOException
+	{
+		Set<Path> result = new LinkedHashSet<>();
+		if( Files.exists( server.resolve( PENDING ) ) )
+			Files.readAllLines( server.resolve( PENDING ) ).stream().filter( name -> !name.isBlank() ).map( server::resolve ).forEach( result::add );
+		replaced().stream().filter( file -> file.startsWith( server ) ).forEach( result::add );
+		return List.copyOf( result );
 	}
 
 	/** Los que ya no son el fichero con el que se arrancó, sea porque es otro o porque no está. */

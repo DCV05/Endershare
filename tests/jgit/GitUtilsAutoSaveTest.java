@@ -312,6 +312,10 @@ class GitUtilsAutoSaveTest
 			assertFalse( GitUtils.commitAndPush( server, true, true ).success() );
 			assertTrue( app.WorldHealth.current().has( app.WorldHealth.Kind.CHANGED_BELOW ) );
 			assertTrue( "llegado de fuera".equals( Files.readString( region ) ) );
+			// Se cierra la aplicacion y se reabre: ya no hay memoria de que ficheros eran
+			app.WorldFileGuard.forget();
+			assertFalse( GitUtils.commitAndPush( server, false, true ).success() );
+			assertFalse( GitUtils.alignWithRemote( server ).ready() );
 			Files.delete( aside );
 
 			assertTrue( GitUtils.settleChangedFiles( server ) == null );
