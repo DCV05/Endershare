@@ -109,6 +109,27 @@ class UpdateCheckerTest
 		assertTrue( UpdateChecker.findNewerRelease().isEmpty() );
 	}
 
+	/** GitHub contesta asi cuando el proyecto cambia de nombre, y paso: nadie recibia versiones. */
+	@Test
+	void aRenamedRepositoryStillOffersItsReleases() throws Exception
+	{
+		serveLatestRelease( """
+				{"tag_name":"v99.0.0-p2p","html_url":"https://example.test/r","assets":[
+				 {"name":"Endershare-99.0.0.exe","browser_download_url":"https://example.test/e.exe"},
+				 {"name":"Endershare-99.0.0.dmg","browser_download_url":"https://example.test/e.dmg"},
+				 {"name":"Endershare-99.0.0.jar","browser_download_url":"https://example.test/e.jar"}]}""", 200 );
+		server.createContext( "/repos/someone/Old_Name/releases/latest", exchange ->
+		{
+			exchange.getResponseHeaders().set( "Location",
+					"http://127.0.0.1:" + server.getAddress().getPort() + "/repos/" + TEST_REPO + "/releases/latest" );
+			exchange.sendResponseHeaders( 301, -1 );
+			exchange.close();
+		} );
+		System.setProperty( "endershare.releasesRepo", "someone/Old_Name" );
+
+		assertEquals( "99.0.0", UpdateChecker.findNewerRelease().orElseThrow().version() );
+	}
+
 	@Test
 	void apiFailureMeansNoUpdate() throws Exception
 	{

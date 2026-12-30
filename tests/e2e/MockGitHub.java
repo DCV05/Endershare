@@ -35,7 +35,15 @@ public final class MockGitHub implements AutoCloseable
 		String lockContentBase64;
 		String lockSha;
 		int shaCounter;
+		// El aviso de las versiones hasta la 1.8.5: otra rama, otro fichero, con latidos
+		boolean oldBranchExists;
+		String oldLockContentBase64;
+		String oldLockSha;
+		java.time.Instant oldLockWrittenAt;
 	}
+
+	/** Donde lo buscan las versiones viejas. Literal a proposito: su codigo ya no puede cambiar. */
+	private static final String OLD_LOCK_FILE = "contents/p2pmss/host-lock.json";
 
 	private final Map<String, RepoState> repositories = new HashMap<>();
 	private final HttpServer server;
@@ -72,6 +80,31 @@ public final class MockGitHub implements AutoCloseable
 			return null;
 		byte[] decoded = java.util.Base64.getDecoder().decode( repo.lockContentBase64.replace( "\n", "" ) );
 		return JSON.readTree( new String( decoded, StandardCharsets.UTF_8 ) );
+	}
+
+	/** Lo que escribe una 1.8.5 al abrir el mundo y en cada latido. */
+	public synchronized void oldVersionOpens( String repoFullName, String nickname, java.time.Duration ago )
+	{
+		leaveOldNotice( repoFullName, "{\"host_nickname\":\"" + nickname + "\",\"machine\":\"pc\",\"started_at\":\"2026-12-30T15:09:32Z\","
+				+ "\"lease_seconds\":900,\"tunnel_address\":\"old.craft.ply.gg\",\"minecraft_version\":\"1.19\"}" );
+		repositories.get( repoFullName ).oldLockWrittenAt = java.time.Instant.now().minus( ago );
+	}
+
+	public synchronized void leaveOldNotice( String repoFullName, String lease )
+	{
+		RepoState repo = repositories.get( repoFullName );
+		repo.oldBranchExists = true;
+		repo.oldLockContentBase64 = java.util.Base64.getEncoder().encodeToString( lease.getBytes( StandardCharsets.UTF_8 ) );
+		repo.oldLockSha = "old-sha-" + (++repo.shaCounter);
+		repo.oldLockWrittenAt = java.time.Instant.now();
+	}
+
+	/** Lo que leeria una version vieja, o {@code null} si para ella el mundo esta libre. */
+	public synchronized JsonNode seenByOldVersions( String repoFullName ) throws IOException
+	{
+		RepoState repo = repositories.get( repoFullName );
+		return repo.oldLockContentBase64 == null ? null
+				: JSON.readTree( java.util.Base64.getDecoder().decode( repo.oldLockContentBase64 ) );
 	}
 
 	@Override
@@ -115,6 +148,24 @@ public final class MockGitHub implements AutoCloseable
 			else if( ("contents/" + jgit.HostLock.LOCK_FILE_PATH).equals( rest ) )
 			{
 				handleLockContents( exchange, method, repo );
+			}
+			else if( OLD_LOCK_FILE.equals( rest ) )
+			{
+				handleOldLock( exchange, method, repo );
+			}
+			else if( "commits".equals( rest ) && repo.oldLockContentBase64 != null )
+			{
+				respond( exchange, 200, "[{\"commit\":{\"committer\":{\"date\":\"" + repo.oldLockWrittenAt + "\"}}}]" );
+			}
+			else if( "git/ref/heads/host-lock".equals( rest ) || ("git/ref/heads/" + repo.defaultBranch).equals( rest ) )
+			{
+				boolean exists = rest.endsWith( repo.defaultBranch ) || repo.oldBranchExists;
+				respond( exchange, exists ? 200 : 404, "{\"object\":{\"sha\":\"tip\"}}" );
+			}
+			else if( "git/refs".equals( rest ) && "POST".equals( method ) )
+			{
+				repo.oldBranchExists = true;
+				respond( exchange, 201, "{}" );
 			}
 			else if( "releases/latest".equals( rest ) && "GET".equals( method ) )
 			{
@@ -172,6 +223,32 @@ public final class MockGitHub implements AutoCloseable
 			}
 			default -> respond( exchange, 404, "{\"message\":\"Not Found\"}" );
 		}
+	}
+
+	private void handleOldLock( HttpExchange exchange, String method, RepoState repo ) throws IOException
+	{
+		if( "GET".equals( method ) )
+		{
+			if( repo.oldLockContentBase64 == null )
+				respond( exchange, 404, "{\"message\":\"Not Found\"}" );
+			else
+				respond( exchange, 200, JSON.createObjectNode().put( "sha", repo.oldLockSha )
+						.put( "content", repo.oldLockContentBase64 ).toString() );
+			return;
+		}
+		JsonNode body = JSON.readTree( exchange.getRequestBody() );
+		boolean rightBranch = repo.oldBranchExists && "host-lock".equals( body.path( "branch" ).asText() );
+		boolean rightSha = repo.oldLockSha == null || repo.oldLockSha.equals( body.path( "sha" ).asText( null ) );
+		if( !rightBranch || !rightSha )
+		{
+			respond( exchange, rightBranch ? 409 : 404, "{\"message\":\"sha or branch\"}" );
+			return;
+		}
+		boolean deleted = "DELETE".equals( method );
+		repo.oldLockContentBase64 = deleted ? null : body.path( "content" ).asText();
+		repo.oldLockSha = deleted ? null : "old-sha-" + (++repo.shaCounter);
+		repo.oldLockWrittenAt = java.time.Instant.now();
+		respond( exchange, 200, "{}" );
 	}
 
 	private static void respond( HttpExchange exchange, int status, String body ) throws IOException

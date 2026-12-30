@@ -57,6 +57,9 @@ class WorldDivergenceRecoveryTest
 		TokenStore.invalidateSession();
 		System.clearProperty( "endershare.dataDirectory" );
 		MainFrame.serverOpenedDirectory = null;
+		while( GitUtils.nextAsideNotice() != null )
+		{
+		}
 	}
 
 	@Test
@@ -298,6 +301,120 @@ class WorldDivergenceRecoveryTest
 	}
 
 	/**
+	 * El 30-dic-2026: otro ordenador subio el mundo con el servidor de aqui en
+	 * marcha, y la copia reescribio regiones que ese servidor tenia abiertas.
+	 */
+	@Test
+	void aRunningWorldIsNeverRewrittenAndTheOtherCopyIsKeptAside() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		Files.writeString( hostWorld.resolve( "world/r.1.1.mca" ), "region que el host no toca" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+
+		writeWorld( guestWorld, "obra del invitado" );
+		Files.writeString( guestWorld.resolve( "world/r.1.1.mca" ), "otra obra del invitado" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		pushFrom( guestWorld );
+
+		writeWorld( hostWorld, "partida en marcha" );
+		Object conflicting = fileKey( hostWorld, "world/r.0.0.mca" );
+		Object untouched = fileKey( hostWorld, "world/r.1.1.mca" );
+		GitUtils.BackupPushResult backup = GitUtils.commitAndPush( hostWorld, false, true );
+
+		assertTrue( backup.success(), backup.message() );
+		// Ni el contenido ni el fichero: un servidor sigue escribiendo en el que abrio
+		assertEquals( "partida en marcha", Files.readString( hostWorld.resolve( "world/r.0.0.mca" ) ) );
+		assertEquals( "region que el host no toca", Files.readString( hostWorld.resolve( "world/r.1.1.mca" ) ) );
+		assertEquals( conflicting, fileKey( hostWorld, "world/r.0.0.mca" ) );
+		assertEquals( untouched, fileKey( hostWorld, "world/r.1.1.mca" ) );
+		// Los demas reciben el mundo del host entero, sin regiones de dos partidas
+		assertEquals( "partida en marcha", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+		assertEquals( "region que el host no toca", fileInBranch( gitHub, "master", "world/r.1.1.mca" ) );
+		// Y lo del invitado esta entero en GitHub, y se le dice al host
+		String aside = branchNames( gitHub ).stream().filter( name -> name.startsWith( "other-copy-guest-" ) ).findFirst().orElse( "" );
+		assertFalse( aside.isEmpty(), "la copia del invitado debe tener su rama" );
+		assertEquals( "obra del invitado", fileInBranch( gitHub, aside, "world/r.0.0.mca" ) );
+		assertEquals( "otra obra del invitado", fileInBranch( gitHub, aside, "world/r.1.1.mca" ) );
+		String notice = GitUtils.nextAsideNotice();
+		assertNotNull( notice );
+		assertTrue( notice.contains( "guest" ) && notice.contains( aside ), notice );
+
+		// La siguiente copia ya no tiene nada que unir
+		writeWorld( hostWorld, "partida un rato despues" );
+		assertTrue( GitUtils.commitAndPush( hostWorld, false, true ).success() );
+		assertEquals( "partida un rato despues", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+		assertEquals( null, GitUtils.nextAsideNotice() );
+	}
+
+	/** Una copia que no llego por la red y, antes de reintentarla, otro que sube la suya. */
+	@Test
+	void theActiveHostKeepsCopyingEvenIfItsHistoryForked() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( hostWorld, "copia que no llego" );
+		commitEverything( hostWorld, "World backup 1/1 by host" );
+		writeWorld( guestWorld, "obra del invitado" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		pushFrom( guestWorld );
+		assertEquals( GitUtils.SyncState.DIVERGED, GitUtils.syncState( hostWorld ) );
+
+		writeWorld( hostWorld, "partida en marcha" );
+		GitUtils.BackupPushResult backup = GitUtils.commitAndPush( hostWorld, false, true );
+
+		assertTrue( backup.success(), backup.message() );
+		assertEquals( "partida en marcha", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+		assertNotNull( GitUtils.nextAsideNotice() );
+	}
+
+	/**
+	 * Asi deja la carpeta una version vieja si se cierra a la fuerza mientras
+	 * guarda: con un rebase a medias, HEAD suelto y a veces el cerrojo puesto.
+	 */
+	@Test
+	void aFolderLeftHalfwayThroughAnOldBackupRecoversKeepingEverything() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( hostWorld, "mundo confirmado" );
+		backup( hostWorld );
+		writeWorld( guestWorld, "obra sin subir" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		try (Git git = Git.open( guestWorld.toFile() ))
+		{
+			git.fetch().call();
+			git.rebase().setUpstream( "refs/remotes/origin/master" ).call();
+			assertTrue( git.getRepository().getRepositoryState().isRebasing(), "la prueba necesita un rebase a medias" );
+		}
+		Files.writeString( guestWorld.resolve( "world/level.dat" ), "lo ultimo del disco" );
+		Path lock = Files.createFile( guestWorld.resolve( ".git/index.lock" ) );
+		Files.setLastModifiedTime( lock, java.nio.file.attribute.FileTime.from( java.time.Instant.now().minusSeconds( 3600 ) ) );
+
+		GitUtils.AlignmentResult aligned = GitUtils.alignWithRemote( guestWorld );
+
+		assertTrue( aligned.ready(), aligned.message() );
+		assertEquals( "mundo confirmado", Files.readString( guestWorld.resolve( "world/r.0.0.mca" ) ) );
+		assertEquals( GitUtils.SyncState.UP_TO_DATE, GitUtils.syncState( guestWorld ) );
+		try (Git git = Git.open( guestWorld.toFile() ))
+		{
+			assertEquals( org.eclipse.jgit.lib.RepositoryState.SAFE, git.getRepository().getRepositoryState() );
+			assertEquals( "master", git.getRepository().getBranch() );
+		}
+		String snapshot = branchNames( guestWorld ).stream().filter( name -> name.startsWith( "endershare-local-snapshot-" ) )
+				.findFirst().orElse( "" );
+		assertFalse( snapshot.isEmpty() );
+		assertEquals( "lo ultimo del disco", fileInBranch( guestWorld, snapshot, "world/level.dat" ) );
+		// El commit que no llego a subir sigue siendo el padre de esa rama
+		assertEquals( "obra sin subir", fileInBranch( guestWorld, snapshot + "~1", "world/r.0.0.mca" ) );
+	}
+
+	/**
 	 * Backstop del incidente: aunque un llamador futuro salte la alineación,
 	 * un respaldo sin autoridad y por detrás ni siquiera commitea.
 	 */
@@ -382,6 +499,20 @@ class WorldDivergenceRecoveryTest
 			git.add().addFilepattern( "." ).setUpdate( true ).call();
 			git.commit().setMessage( message ).call();
 		}
+	}
+
+	private void pushFrom( Path world ) throws Exception
+	{
+		try (Git git = Git.open( world.toFile() ))
+		{
+			git.push().call();
+		}
+	}
+
+	/** El fichero en si, no su contenido: cambia si alguien lo borra y escribe otro. */
+	private static Object fileKey( Path world, String file ) throws Exception
+	{
+		return Files.readAttributes( world.resolve( file ), java.nio.file.attribute.BasicFileAttributes.class ).fileKey();
 	}
 
 	private boolean isCleanTree( Path world ) throws Exception

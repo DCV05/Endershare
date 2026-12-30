@@ -31,8 +31,6 @@ import view.components.Dialogs;
 
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.PullResult;
-import org.eclipse.jgit.api.RebaseCommand;
-import org.eclipse.jgit.api.RebaseResult;
 import org.eclipse.jgit.api.Status;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.dircache.DirCache;
@@ -1417,6 +1415,24 @@ public final class GitUtils
 		return commitAndPush( repoDirectory, isServerStopping, false );
 	}
 
+	/** Avisos de copias ajenas que nadie ha ensenado todavia. */
+	private static final java.util.Queue<String> asideNotices = new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+	/** El siguiente aviso de que otro ha subido este mundo desde otro ordenador, o {@code null}. */
+	public static String nextAsideNotice()
+	{
+		return asideNotices.poll();
+	}
+
+	private static PushCheckResult pushAndNote( Git git, UsernamePasswordCredentialsProvider credentials, boolean hostAuthority )
+			throws GitAPIException
+	{
+		PushCheckResult result = pushAndCheckDetailed( git, credentials, hostAuthority );
+		if( result.aside() != null )
+			asideNotices.add( result.aside() );
+		return result;
+	}
+
 	public static synchronized BackupPushResult commitAndPush( Path repoDirectory, boolean isServerStopping, boolean hostAuthority )
 	{
 		// La barra de progreso se apaga pase lo que pase: salidas tempranas,
@@ -1459,7 +1475,9 @@ public final class GitUtils
 		// GitHub no puede aceptar deja al peer fuera para siempre, porque un mundo
 		// binario no se puede rebasar. Sin commit, basta con rescatar y seguir
 		SyncState gateState = syncState( repoDirectory );
-		if( gateState == SyncState.DIVERGED )
+		// El host activo si sigue: su mundo se une encima del otro sin mezclar
+		// ficheros (joinWithoutTouchingTheWorld), y lo ajeno queda en su rama
+		if( gateState == SyncState.DIVERGED && !hostAuthority )
 		{
 			app.Log.event( "GIT_BACKUP", "Respaldo detenido: la copia de " + repoDirectory + " diverge de GitHub" );
 			return new BackupPushResult( false, 0,
@@ -1492,7 +1510,7 @@ public final class GitUtils
 			// reintentar sin perder datos.
 			if( status.isClean() && git.getRepository().resolve( "HEAD" ) != null )
 			{
-				PushCheckResult pending = pushAndCheckDetailed( git, credentials, hostAuthority );
+				PushCheckResult pending = pushAndNote( git, credentials, hostAuthority );
 				if( !pending.success() )
 					return new BackupPushResult( false, 0, pending.message() );
 			}
@@ -1567,7 +1585,7 @@ public final class GitUtils
 
 				// Verificar lote a lote: sin esto, un fallo de red al final dejaria
 				// commits locales que el usuario cree subidos
-				PushCheckResult pushed = pushAndCheckDetailed( git, credentials, hostAuthority );
+				PushCheckResult pushed = pushAndNote( git, credentials, hostAuthority );
 				if( !pushed.success() )
 				{
 					return new BackupPushResult( false, committedBatches,
@@ -1588,162 +1606,121 @@ public final class GitUtils
 		}
 	}
 
-	private record PushCheckResult( boolean success, String message, boolean nonFastForward )
+	/** @param aside aviso de que otra copia ha llegado a GitHub mientras tanto, o {@code null} */
+	private record PushCheckResult( boolean success, String message, boolean nonFastForward, String aside )
 	{
 	}
 
-	/** Ciclos de fetch+rebase+push ante un remoto que avanza mientras subimos. */
+	/** Ciclos de fetch+union+push ante un remoto que avanza mientras subimos. */
 	private static final int PUSH_RECOVERY_ATTEMPTS = 3;
+	/** Prefijo de las ramas donde queda la copia de otro ordenador que no se ha podido unir. */
+	static final String OTHER_COPY_PREFIX = "other-copy-";
 
 	/**
-	 * Empuja y, cuando el remoto ha avanzado mientras tanto (otro peer o un backup
-	 * fuera de la aplicación), hace fetch, rebasa el backup local sobre el estado
-	 * remoto y reintenta hasta {@link #PUSH_RECOVERY_ATTEMPTS} veces: con un solo
-	 * reintento, dos pushes ajenos seguidos bastaban para tumbar el backup.
-	 * Durante el rebase ganan los ficheros del host activo: la máquina que corre
-	 * el mundo manda sobre su estado actual. Por eso el rescate exige
-	 * {@code hostAuthority}: aplicado a una copia rancia, ese mismo rebase es el
-	 * que pisó en GitHub la sesión de otros peers el 29-ago-2026.
+	 * Empuja y, cuando el remoto ha avanzado mientras tanto, une lo ajeno sin
+	 * tocar el disco y reintenta hasta {@link #PUSH_RECOVERY_ATTEMPTS} veces.
+	 *
+	 * <p>La union exige {@code hostAuthority}: la maquina que corre el mundo manda
+	 * sobre su estado, pero aplicado a una copia rancia es lo que piso en GitHub
+	 * la sesion de otros el 29-ago-2026.</p>
 	 */
 	private static PushCheckResult pushAndCheckDetailed( Git git, UsernamePasswordCredentialsProvider credentials,
 			boolean hostAuthority ) throws GitAPIException
 	{
-		PushCheckResult result;
-		do
+		String aside = null;
+		PushCheckResult result = pushOnce( git, credentials );
+		for( int attempt = 1; attempt <= PUSH_RECOVERY_ATTEMPTS && !result.success() && result.nonFastForward(); attempt++ )
 		{
-			result = pushOnce( git, credentials );
-
-			for( int attempt = 1; attempt <= PUSH_RECOVERY_ATTEMPTS; attempt++ )
+			// Sin autoridad de host no hay rescate: se devuelve el rechazo y el
+			// llamador debe alinear con GitHub
+			if( !hostAuthority )
 			{
-				// Solo el rechazo por non-fast-forward es recuperable; cualquier otro
-				// fallo se devuelve tal cual para no enmascarar el motivo real
-				if( result.success() || !result.nonFastForward() )
-					break;
-
-				// Sin autoridad de host no hay rescate: el rebase resolveria los
-				// conflictos a favor de esta copia y en contra del mundo confirmado.
-				// Se devuelve el rechazo y el llamador debe alinear con GitHub
-				if( !hostAuthority )
-				{
-					result = new PushCheckResult( false, result.message()
-							+ " Another copy updated GitHub first; align this world with GitHub before backing it up.", true );
-					break;
-				}
-
-				try
-				{
-					// Dos cosas ensucian el arbol justo antes del rebase y lo matan con
-					// UNCOMMITTED_CHANGES: ficheros de runtime trackeados de antaño (el
-					// mapa de BlueMap) y lo que el servidor escribe MIENTRAS se respalda.
-					// Los primeros se ocultan, los segundos se commitean: son mundo
-					hideTrackedRuntimeFiles( git.getRepository().getWorkTree().toPath() );
-					String pendingFailure = commitChangesWrittenDuringBackup( git );
-					if( pendingFailure != null )
-					{
-						result = new PushCheckResult( false, result.message() + " " + pendingFailure, true );
-						break;
-					}
-					git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
-					String branch = git.getRepository().getBranch();
-					// Rebase normal; solo los ficheros en CONFLICTO se resuelven a favor del
-					// backup local (THEIRS durante un rebase = los commits que se reaplican):
-					// la maquina que corre el mundo es la autoridad sobre su estado actual
-					RebaseResult rebase = git.rebase()
-							.setUpstream( "refs/remotes/origin/" + branch )
-							.setContentMergeStrategy( org.eclipse.jgit.merge.ContentMergeStrategy.THEIRS )
-							.call();
-					if( !rebase.getStatus().isSuccessful() )
-					{
-						// Abortar deja el repositorio como estaba: es preferible un backup
-						// fallido a un rebase a medias que bloquee los siguientes
-						try
-						{
-							git.rebase().setOperation( RebaseCommand.Operation.ABORT ).call();
-						}
-						catch( GitAPIException unwindFailure )
-						{
-							app.Log.event( "GIT_BACKUP", "No se pudo abortar el rebase de recuperacion", unwindFailure );
-						}
-						result = new PushCheckResult( false,
-								result.message() + " " + explainRebaseFailure( rebase.getStatus() ), true );
-						break;
-					}
-				}
-				catch( Exception recoveryFailure )
-				{
-					result = new PushCheckResult( false,
-							result.message() + " Automatic recovery failed: " + recoveryFailure.getMessage(), true );
-					break;
-				}
-
-				app.Log.event( "GIT_BACKUP", "Push rechazado por non-fast-forward; reintento " + attempt + "/" + PUSH_RECOVERY_ATTEMPTS );
-				result = pushOnce( git, credentials );
+				result = new PushCheckResult( false, result.message()
+						+ " Another copy updated GitHub first; align this world with GitHub before backing it up.", true, null );
+				break;
 			}
-		} while( false );
+			try
+			{
+				String joined = joinWithoutTouchingTheWorld( git, credentials );
+				aside = joined == null ? aside : joined;
+			}
+			catch( Exception joinFailure )
+			{
+				app.Log.event( "GIT_BACKUP", "No se pudo unir lo que otra copia subio a GitHub", joinFailure );
+				result = new PushCheckResult( false, result.message() + " " + joinFailure.getMessage(), true, null );
+				break;
+			}
+			app.Log.event( "GIT_BACKUP", "Push rechazado por non-fast-forward; reintento " + attempt + "/" + PUSH_RECOVERY_ATTEMPTS );
+			result = pushOnce( git, credentials );
+		}
+		return new PushCheckResult( result.success(), result.message(), result.nonFastForward(), aside );
+	}
+
+	/**
+	 * Une nuestra historia con la de GitHub dejando NUESTRO mundo tal cual, en el
+	 * commit y en el disco: un commit de dos padres con nuestros ficheros.
+	 *
+	 * <p>Hasta la 1.11 esto era un rebase, y un rebase reescribe los ficheros que
+	 * el otro cambio. El 30-dic-2026 lo hizo con el servidor en marcha: sustituyo
+	 * 14 regiones que tenia abiertas, el servidor siguio escribiendo en las ya
+	 * borradas y todo lo jugado desde ese momento no llegaba al disco. Un mundo
+	 * encendido no se toca nunca, y dos mundos tampoco se mezclan por ficheros:
+	 * la copia ajena queda entera en su propia rama de GitHub.</p>
+	 *
+	 * @return el aviso para la persona, o {@code null} si lo ajeno no era mundo
+	 */
+	private static String joinWithoutTouchingTheWorld( Git git, UsernamePasswordCredentialsProvider credentials )
+			throws IOException, GitAPIException
+	{
+		String result = null;
+		Repository repo = git.getRepository();
+		git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
+		ObjectId remote = repo.resolve( "refs/remotes/origin/" + repo.getBranch() );
+
+		RevCommit theirs = lastForeignWorldCommit( repo, remote );
+		if( theirs != null )
+		{
+			String who = theirs.getAuthorIdent().getName();
+			String stamp = java.time.LocalDateTime.now().format( java.time.format.DateTimeFormatter.ofPattern( "yyyyMMdd-HHmmss" ) );
+			String branch = OTHER_COPY_PREFIX + who.replaceAll( "[^A-Za-z0-9]+", "-" ) + "-" + stamp;
+			git.push().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS )
+					.setRefSpecs( new org.eclipse.jgit.transport.RefSpec( theirs.name() + ":refs/heads/" + branch ) ).call();
+			app.Log.event( "GIT_BACKUP", "La copia que " + who + " subio desde otro ordenador queda en " + branch );
+			result = tr( "{0} uploaded this world from another computer while you had it open. Yours has not changed; theirs is kept in {1}.", who, branch );
+		}
+
+		// El fichero de hosting es lo unico que se toma de GitHub: el servidor no lo usa
+		try (RevWalk walk = new RevWalk( repo );
+				org.eclipse.jgit.treewalk.TreeWalk hosting = org.eclipse.jgit.treewalk.TreeWalk.forPath( repo,
+						HostLock.LOCK_FILE_PATH, walk.parseCommit( remote ).getTree() ))
+		{
+			if( hosting != null )
+				git.checkout().setStartPoint( remote.name() ).addPath( HostLock.LOCK_FILE_PATH ).call();
+		}
+		repo.writeMergeCommitMsg( "World backup: joined, keeping the world of the running host" );
+		repo.writeMergeHeads( List.of( remote ) );
+		git.commit().call();
 		return result;
 	}
 
-	/**
-	 * Traduce el fallo del rebase de recuperación a algo que se pueda leer sin
-	 * saber git, diciendo SIEMPRE que el mundo local sigue intacto y cual es el
-	 * siguiente paso. El estado tecnico se conserva entre parentesis para poder
-	 * depurar con una captura de pantalla.
-	 */
-	static String explainRebaseFailure( RebaseResult.Status status )
+	/** El ultimo commit de GitHub que no tenemos y que cambia algo mas que el fichero de hosting. */
+	private static RevCommit lastForeignWorldCommit( Repository repo, ObjectId remote ) throws IOException
 	{
-		String plain = switch( status )
+		RevCommit result = null;
+		try (RevWalk walk = new RevWalk( repo ))
 		{
-			case UNCOMMITTED_CHANGES ->
-				tr( "Some files kept changing while they were being copied. Your world is safe on this machine: stop it, download the latest copy and try again." );
-			case CONFLICTS, STOPPED ->
-				tr( "Your world and the one on GitHub changed the same files. Your world is safe on this machine: download the latest copy and try again." );
-			default ->
-				tr( "The copy did not finish. Your world is safe on this machine: download the latest copy and try again." );
-		};
-		return plain + " (" + status + ")";
-	}
-
-	/**
-	 * Recoge en un commit lo que el servidor escribió mientras corría el backup,
-	 * para que el rebase de recuperación no se encuentre el árbol sucio. Devuelve
-	 * null si todo fue bien (o no había nada), o el motivo por el que no se pudo.
-	 */
-	static String commitChangesWrittenDuringBackup( Git git ) throws GitAPIException
-	{
-		Status status = git.status().call();
-		if( status.isClean() )
-			return null;
-
-		// Un fichero gigante recien aparecido no se cuela por esta puerta: el
-		// backup normal lo rechaza antes de crear el repo y aqui tambien
-		Path workTree = git.getRepository().getWorkTree().toPath();
-		Set<String> pending = new LinkedHashSet<>();
-		pending.addAll( status.getModified() );
-		pending.addAll( status.getUntracked() );
-		pending.addAll( status.getChanged() );
-		for( String relative : pending )
-		{
-			try
+			walk.markStart( walk.parseCommit( remote ) );
+			walk.markUninteresting( walk.parseCommit( repo.resolve( "HEAD" ) ) );
+			for( RevCommit commit : walk )
 			{
-				Path file = workTree.resolve( relative );
-				if( Files.isRegularFile( file ) && Files.size( file ) > GitBackupPreflight.MAX_GITHUB_FILE_BYTES )
-					return tr( "{0} is over 100 MiB and GitHub does not take it.", relative );
-			}
-			catch( IOException sizeFailure )
-			{
-				// Si no se puede medir, se deja pasar: el push dira la ultima palabra
+				if( commit.getParentCount() == 0 || !onlyHostingFileChanged( repo, commit.getParent( 0 ), commit ) )
+				{
+					result = commit;
+					break;
+				}
 			}
 		}
-
-		git.add().addFilepattern( "." ).call();
-		// El segundo add con update recoge los borrados, que el primero ignora
-		git.add().addFilepattern( "." ).setUpdate( true ).call();
-		if( !hasStagedChanges( git.status().call() ) )
-			return null;
-		git.commit()
-				.setMessage( "World backup follow-up: files written while the backup was running" )
-				.call();
-		return null;
+		return result;
 	}
 
 	/**
@@ -1771,14 +1748,14 @@ public final class GitUtils
 							"Git push rejected for " + update.getRemoteName() + ": " + status + " " + update.getMessage() );
 					String detail = update.getMessage() == null ? "" : " (" + update.getMessage() + ")";
 					return new PushCheckResult( false, tr( "GitHub did not accept the copy: {0}", status + detail ),
-							status == RemoteRefUpdate.Status.REJECTED_NONFASTFORWARD );
+							status == RemoteRefUpdate.Status.REJECTED_NONFASTFORWARD, null );
 				}
 			}
 		}
 		// Sin ninguna referencia actualizada no hay confirmacion que valga: se trata
 		// como fallo para no dar por salvado un mundo que nadie recibio
 		return new PushCheckResult( updateFound,
-				updateFound ? tr( "GitHub accepted the push." ) : tr( "Git did not report a remote branch update." ), false );
+				updateFound ? tr( "GitHub accepted the push." ) : tr( "Git did not report a remote branch update." ), false, null );
 	}
 
 	/** Todo lo que Git ve distinto, menos lo que el preflight considera de runtime. */
@@ -2003,6 +1980,7 @@ public final class GitUtils
 				MainFrame.window.appendDashboardActivity( pushed
 						? tr( "World copied to GitHub while you play" )
 						: tr( "The copy while playing failed. It is tried again later" ) );
+				MainFrame.window.tellAboutOtherCopies();
 			}
 		}
 	}
@@ -2055,6 +2033,44 @@ public final class GitUtils
 		UNREACHABLE
 	}
 
+	/** Un cerrojo de Git mas viejo que esto es de un proceso que murio con el puesto. */
+	private static final long ABANDONED_LOCK_MINUTES = 15;
+
+	/**
+	 * Saca la carpeta de un rebase a medias, que es como la dejan las versiones
+	 * hasta la 1.11 si se cierran mientras guardan: HEAD suelto, la rama sin
+	 * mover y ningun boton de la aplicacion capaz de seguir.
+	 *
+	 * <p>Los ficheros del mundo no se tocan. HEAD vuelve a su rama, que conserva
+	 * los commits de esta maquina, y lo que haya en el disco queda como cambios
+	 * sin copiar: quien llama lo aparta en una rama antes de bajar nada.</p>
+	 */
+	static void leaveInterruptedRebase( Git git ) throws IOException, GitAPIException
+	{
+		Repository repo = git.getRepository();
+		Path gitDirectory = repo.getDirectory().toPath();
+		Path lock = gitDirectory.resolve( "index.lock" );
+		if( Files.exists( lock ) && Files.getLastModifiedTime( lock ).toInstant()
+				.isBefore( java.time.Instant.now().minus( Duration.ofMinutes( ABANDONED_LOCK_MINUTES ) ) ) )
+		{
+			Files.deleteIfExists( lock );
+			app.Log.event( "GIT_BACKUP", "Retirado un index.lock abandonado en " + gitDirectory );
+		}
+		for( String folder : List.of( "rebase-merge", "rebase-apply" ) )
+		{
+			Path halfway = gitDirectory.resolve( folder );
+			Path headName = halfway.resolve( "head-name" );
+			if( !Files.exists( headName ) )
+				continue;
+			String branch = Files.readString( headName ).trim();
+			if( branch.startsWith( "refs/heads/" ) )
+				repo.updateRef( "HEAD", false ).link( branch );
+			org.eclipse.jgit.util.FileUtils.delete( halfway.toFile(), org.eclipse.jgit.util.FileUtils.RECURSIVE );
+			git.reset().setMode( org.eclipse.jgit.api.ResetCommand.ResetType.MIXED ).call();
+			app.Log.event( "GIT_BACKUP", "Un rebase a medias en " + gitDirectory + " se ha dejado en " + branch );
+		}
+	}
+
 	/**
 	 * Clasifica la copia local contra {@code origin/<rama>}, haciendo fetch antes.
 	 *
@@ -2086,6 +2102,7 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
+				leaveInterruptedRebase( git );
 				git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
 
 				Repository repo = git.getRepository();
@@ -2307,6 +2324,7 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
+				leaveInterruptedRebase( git );
 				git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
 
 				Repository repo = git.getRepository();
@@ -2482,6 +2500,7 @@ public final class GitUtils
 
 			try (Git git = Git.open( repoPath.toFile() ))
 			{
+				leaveInterruptedRebase( git );
 				git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
 
 				Repository repo = git.getRepository();

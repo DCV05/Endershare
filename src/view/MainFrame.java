@@ -976,6 +976,13 @@ public final class MainFrame
 		return result;
 	}
 
+	/** Otro ha subido este mundo desde su ordenador mientras aqui estaba abierto: se dice, y donde ha quedado lo suyo. */
+	public void tellAboutOtherCopies()
+	{
+		for( String notice = GitUtils.nextAsideNotice(); notice != null; notice = GitUtils.nextAsideNotice() )
+			appendDashboardActivity( notice );
+	}
+
 	public void openServerOptions( JPanel fatherFrame )
 	{
 		if( serverOpenedDirectory == null )
@@ -2587,6 +2594,7 @@ public final class MainFrame
 				syncState = "UP TO DATE";
 				forgetRepositoryCaches();
 				appendDashboardActivity( backup.message() );
+				tellAboutOtherCopies();
 			}
 
 			String lockRepo = activeHostLockRepo;
