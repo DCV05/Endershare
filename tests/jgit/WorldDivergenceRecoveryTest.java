@@ -348,6 +348,35 @@ class WorldDivergenceRecoveryTest
 		assertEquals( null, GitUtils.nextAsideNotice() );
 	}
 
+	/**
+	 * El host se queda sin red, otro toma el mundo con permiso y juega. Cuando la
+	 * red vuelve, el primero no se pone encima: su copia queda en su rama.
+	 */
+	@Test
+	void aHostWhoWasRelievedDoesNotOverwriteTheNewOne() throws Exception
+	{
+		hostWorld = worldFor( "host" );
+		writeWorld( hostWorld, "estado comun" );
+		Files.writeString( hostWorld.resolve( HostLock.LOCK_FILE_PATH ), "{\"host\":\"host\"}" );
+		backup( hostWorld );
+		guestWorld = joinFrom( "guest" );
+		writeWorld( guestWorld, "partida del relevo" );
+		Files.writeString( guestWorld.resolve( HostLock.LOCK_FILE_PATH ), "{\"host\":\"guest\"}" );
+		commitEverything( guestWorld, "World backup 1/1 by guest" );
+		pushFrom( guestWorld );
+
+		writeWorld( hostWorld, "partida sin red" );
+		GitUtils.BackupPushResult backup = GitUtils.commitAndPush( hostWorld, false, true );
+
+		assertFalse( backup.success() );
+		assertTrue( backup.message().contains( "guest" ), backup.message() );
+		assertEquals( "partida del relevo", fileInBranch( gitHub, "master", "world/r.0.0.mca" ) );
+		assertEquals( "partida sin red", Files.readString( hostWorld.resolve( "world/r.0.0.mca" ) ) );
+		String mine = branchNames( gitHub ).stream().filter( name -> name.startsWith( "other-copy-host-" ) ).findFirst().orElse( "" );
+		assertFalse( mine.isEmpty(), "su partida tiene que estar en GitHub" );
+		assertEquals( "partida sin red", fileInBranch( gitHub, mine, "world/r.0.0.mca" ) );
+	}
+
 	/** Una copia que no llego por la red y, antes de reintentarla, otro que sube la suya. */
 	@Test
 	void theActiveHostKeepsCopyingEvenIfItsHistoryForked() throws Exception

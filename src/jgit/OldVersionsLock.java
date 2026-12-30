@@ -164,19 +164,26 @@ final class OldVersionsLock
 		return result;
 	}
 
-	/** Lo quita si es nuestro: las versiones viejas entienden que esta libre cuando el fichero no esta. */
+	/**
+	 * Lo quita si es nuestro: las versiones viejas entienden que esta libre cuando
+	 * el fichero no esta. Se repite si entre medias entro una renovacion que ya iba
+	 * de camino: dejaria el mundo cerrado para ellas durante horas.
+	 */
 	static void release( String repoFullName, String token, String nickname ) throws Exception
 	{
-		Held current = read( repoFullName, token );
-		if( current.host() != null && current.host().equalsIgnoreCase( nickname ) )
+		int statusCode = 409;
+		for( int attempt = 0; attempt < 3 && statusCode == 409; attempt++ )
 		{
+			Held current = read( repoFullName, token );
+			if( current.host() == null || !current.host().equalsIgnoreCase( nickname ) )
+				break;
 			ObjectNode body = GitUtils.JSON_MAPPER.createObjectNode()
 					.put( "message", "Host lock released by " + nickname )
 					.put( "sha", current.contentSha() )
 					.put( "branch", LOCK_BRANCH );
-			send( GitUtils.authenticatedRequest( contentsUrl( repoFullName ), token )
+			statusCode = send( GitUtils.authenticatedRequest( contentsUrl( repoFullName ), token )
 					.method( "DELETE", HttpRequest.BodyPublishers.ofString( body.toString() ) )
-					.header( "Content-Type", "application/json" ).build() );
+					.header( "Content-Type", "application/json" ).build() ).statusCode();
 		}
 	}
 

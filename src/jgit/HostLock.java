@@ -284,7 +284,7 @@ public final class HostLock
 						current.contentSha(), "Endershare: world is free to host" );
 				result = statusCode == 200 || statusCode == 201;
 				if( result )
-					OldVersionsLock.release( repoFullName, token, nickname );
+					takeOldNoticeAway( repoFullName, token, nickname );
 			}
 			catch( Exception releaseFailure )
 			{
@@ -361,6 +361,19 @@ public final class HostLock
 			app.Log.event( "HOST_LOCK", "No se pudo avisar a las versiones viejas de " + repoFullName, noticeFailure );
 		}
 		return result;
+	}
+
+	private static void takeOldNoticeAway( String repoFullName, String token, String nickname )
+	{
+		try
+		{
+			OldVersionsLock.release( repoFullName, token, nickname );
+		}
+		catch( Exception noticeFailure )
+		{
+			// El mundo ya esta libre; a las versiones viejas se les caduca solo
+			app.Log.event( "HOST_LOCK", "No se pudo retirar el aviso para versiones viejas de " + repoFullName, noticeFailure );
+		}
 	}
 
 	/** El aviso viejo caduca: mientras el mundo este abierto se renueva cada hora. */

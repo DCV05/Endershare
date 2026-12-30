@@ -1670,19 +1670,31 @@ public final class GitUtils
 	 * @return el aviso para la persona, o {@code null} si lo ajeno no era mundo
 	 */
 	private static String joinWithoutTouchingTheWorld( Git git, UsernamePasswordCredentialsProvider credentials )
-			throws IOException, GitAPIException
+			throws Exception
 	{
 		String result = null;
 		Repository repo = git.getRepository();
 		git.fetch().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS ).call();
 		ObjectId remote = repo.resolve( "refs/remotes/origin/" + repo.getBranch() );
 
+		// Aqui sin contestar un buen rato y otro lo ha abierto con permiso: ahora manda
+		// el. Ponerse encima seria hacerle lo mismo que esto evita
+		String host = hostNamedIn( repo, remote );
+		String myNickname = TokenStore.getSavedUserData().get( "nickname" );
+		if( host != null && !host.equalsIgnoreCase( myNickname ) )
+		{
+			String mine = OTHER_COPY_PREFIX + branchSafe( myNickname ) + "-" + LocalDate.now();
+			git.push().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS )
+					.setRefSpecs( new org.eclipse.jgit.transport.RefSpec( "HEAD:refs/heads/" + mine ) ).call();
+			throw new IOException( tr( "{0} has this world open now, so this copy was not put on top of theirs. It is kept in {1}.", host, mine ) );
+		}
+
 		RevCommit theirs = lastForeignWorldCommit( repo, remote );
 		if( theirs != null )
 		{
 			String who = theirs.getAuthorIdent().getName();
 			String stamp = java.time.LocalDateTime.now().format( java.time.format.DateTimeFormatter.ofPattern( "yyyyMMdd-HHmmss" ) );
-			String branch = OTHER_COPY_PREFIX + who.replaceAll( "[^A-Za-z0-9]+", "-" ) + "-" + stamp;
+			String branch = OTHER_COPY_PREFIX + branchSafe( who ) + "-" + stamp;
 			git.push().setCredentialsProvider( credentials ).setTimeout( REMOTE_GIT_TIMEOUT_SECONDS )
 					.setRefSpecs( new org.eclipse.jgit.transport.RefSpec( theirs.name() + ":refs/heads/" + branch ) ).call();
 			app.Log.event( "GIT_BACKUP", "La copia que " + who + " subio desde otro ordenador queda en " + branch );
@@ -1701,6 +1713,29 @@ public final class GitUtils
 		repo.writeMergeHeads( List.of( remote ) );
 		git.commit().call();
 		return result;
+	}
+
+	/** Quien tiene abierto el mundo segun el fichero de hosting de ese commit, o {@code null}. */
+	private static String hostNamedIn( Repository repo, ObjectId commit ) throws IOException
+	{
+		String result = null;
+		try (RevWalk walk = new RevWalk( repo );
+				org.eclipse.jgit.treewalk.TreeWalk hosting = org.eclipse.jgit.treewalk.TreeWalk.forPath( repo,
+						HostLock.LOCK_FILE_PATH, walk.parseCommit( commit ).getTree() ))
+		{
+			if( hosting != null )
+				result = JSON_MAPPER.readTree( repo.open( hosting.getObjectId( 0 ) ).getBytes() ).path( "host" ).asText( null );
+		}
+		catch( com.fasterxml.jackson.core.JsonProcessingException unreadable )
+		{
+			// Un fichero que no se entiende no nombra a nadie
+		}
+		return result;
+	}
+
+	private static String branchSafe( String name )
+	{
+		return name.replaceAll( "[^A-Za-z0-9]+", "-" );
 	}
 
 	/** El ultimo commit de GitHub que no tenemos y que cambia algo mas que el fichero de hosting. */
