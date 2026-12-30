@@ -1742,7 +1742,7 @@ public final class GitUtils
 			String branch = otherCopyBranch( who );
 			keepInBranch( git, credentials, theirs.name(), branch );
 			app.Log.event( "GIT_BACKUP", "La copia que " + who + " subio desde otro ordenador queda en " + branch );
-			result = tr( "{0} uploaded this world from another computer while you had it open. Yours has not changed; theirs is kept aside on GitHub.", who );
+			result = tr( "{0} uploaded this world from another computer. Yours has not changed; theirs is in Copy, among the earlier ones.", who );
 		}
 
 		// El fichero de hosting es lo unico que se toma de GitHub: el servidor no lo usa
@@ -2204,7 +2204,7 @@ public final class GitUtils
 				app.Log.event( "WORLD_GUARD", "Ficheros cambiados con el mundo abierto: " + replaced );
 				int count = replaced.size();
 				health.raise( app.WorldHealth.Kind.CHANGED_BELOW, app.WorldHealth.Severity.SERIOUS, app.WorldHealth.Remedy.STOP_WORLD,
-						() -> tr( "Another program has changed {0} world files while it was open. What you play in those places is not being saved. Stop the world and start it again.", count ) );
+						() -> tr( "Another program has changed {0} world files. What you play in those places is not saved: the world has to be stopped and started again.", count ) );
 				return false;
 			}
 			warnAboutLittleSpace();

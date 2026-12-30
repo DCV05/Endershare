@@ -244,8 +244,10 @@ public final class DashboardTheme
 		PRIMARY,
 		/** Con borde fino. */
 		SECONDARY,
-		/** Sin borde: menus «…» y enlaces. */
+		/** Sin borde y en gris: menus «…». */
 		QUIET,
+		/** Sin borde y en azul: se repite en cada fila y tiene que verse que se puede pulsar. */
+		LINK,
 		/** Lo que para algo o no tiene vuelta atras, en rojo. */
 		DANGER
 	}

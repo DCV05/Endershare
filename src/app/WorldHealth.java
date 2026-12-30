@@ -237,18 +237,25 @@ public final class WorldHealth
 		Failure failure = copies.failure();
 		boolean tooLong = Duration.between( copies.last() == null ? copies.failingSince() : copies.last(), clock.get() )
 				.compareTo( TOO_LONG_WITHOUT_COPY ) >= 0;
-		// Primero la causa, que es lo que decide que hacer; luego desde cuando y que pasa ahora
-		String cause = failure.what();
-		StringBuilder what = new StringBuilder( copies.told() != null ? copies.told()
-				: cause.substring( 0, 1 ).toUpperCase() + cause.substring( 1 ) + "." );
-		if( copies.last() != null )
-			what.append( ' ' ).append( tr( "Last copy {0}.", When.soon( copies.last() ) ) );
-		if( !failure.todo().isEmpty() && copies.told() == null )
-			what.append( ' ' ).append( failure.todo() );
-		if( failure.passes() )
-			what.append( ' ' ).append( copies.next() == null ? tr( "The world is safe on this computer." )
+		boolean serious = tooLong || !failure.passes();
+		String cause    = failure.what();
+		// Un tropiezo se cuenta por su causa; lo serio, por lo que se lleva sin copiar
+		StringBuilder what = new StringBuilder();
+		if( copies.told() != null )
+			what.append( copies.told() );
+		else if( serious && copies.last() != null )
+			what.append( tr( "Not copied since {0}: {1}.", When.from( copies.last() ), cause ) );
+		else
+			what.append( cause.substring( 0, 1 ).toUpperCase() ).append( cause.substring( 1 ) ).append( '.' );
+		// Con el disco lleno, o con ficheros cambiados por debajo, no se puede prometer que
+		// lo de aqui este entero
+		if( failure != Failure.DISK_FULL && !raised.containsKey( Kind.CHANGED_BELOW ) )
+			what.append( ' ' ).append( !failure.passes() || copies.next() == null ? tr( "The world is safe on this computer." )
 					: tr( "The world is safe on this computer; it is tried again {0}.", When.soon( copies.next() ) ) );
-		return new Line( Kind.COPY, tooLong || !failure.passes() ? Severity.SERIOUS : Severity.WARNING, what.toString(),
+		// Lo de la sesion ya lo dice su boton
+		if( !failure.todo().isEmpty() && copies.told() == null && failure != Failure.SESSION_EXPIRED )
+			what.append( ' ' ).append( failure.todo() );
+		return new Line( Kind.COPY, serious ? Severity.SERIOUS : Severity.WARNING, what.toString(),
 				failure == Failure.SESSION_EXPIRED ? Remedy.SIGN_IN : Remedy.RETRY_COPY );
 	}
 

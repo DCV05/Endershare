@@ -230,12 +230,38 @@ class WorldCopiesTest
 	{
 		Instant now = Instant.parse( "2026-12-30T22:30:00Z" );
 		List<WorldCopies.Copy> copies = List.of(
-				new WorldCopies.Copy( "vuelta", Instant.parse( "2026-12-30T19:20:00Z" ), "host", true ),
+				new WorldCopies.Copy( "vuelta", Instant.parse( "2026-12-30T19:20:00Z" ), "host", WorldCopies.Origin.RETURN ),
 				new WorldCopies.Copy( "lo que se dejo", Instant.parse( "2026-12-30T19:05:00Z" ), "host" ),
 				new WorldCopies.Copy( "sobra", Instant.parse( "2026-12-30T19:02:00Z" ), "host" ),
 				new WorldCopies.Copy( "hora antes", Instant.parse( "2026-12-30T18:55:00Z" ), "host" ) );
 		assertEquals( List.of( "vuelta", "lo que se dejo", "hora antes" ),
 				WorldCopies.thin( copies, now ).stream().map( WorldCopies.Copy::commit ).toList() );
+	}
+
+	/** Dos jugaron a la vez: lo del otro quedo en su rama, y desde la lista se puede poner. */
+	@Test
+	void whatAnotherComputerUploadedCanBePutBack() throws Exception
+	{
+		write( "world/level.dat", "lunes" );
+		copy();
+		String aside;
+		Path other = temporaryDirectory.resolve( "otro" );
+		try (Git git = Git.cloneRepository().setURI( gitHub.toUri().toString() ).setDirectory( other.toFile() ).call())
+		{
+			git.checkout().setCreateBranch( true ).setName( "other-copy-Vikkavv-1" ).call();
+			Files.createDirectories( other.resolve( "world/region" ) );
+			Files.writeString( other.resolve( "world/region/r.3.3.mca" ), "el muro" );
+			git.add().addFilepattern( "." ).call();
+			aside = git.commit().setMessage( "World backup 1/1" ).setAuthor( "Vikkavv", "v@x" ).setCommitter( "Vikkavv", "v@x" ).call().name();
+			git.push().add( "other-copy-Vikkavv-1" ).call();
+		}
+		write( "world/level.dat", "martes" );
+		copy();
+
+		assertTrue( WorldCopies.goBackTo( server, new WorldCopies.Copy( aside, Instant.now(), "Vikkavv", WorldCopies.Origin.ASIDE ) ).success() );
+
+		assertEquals( "el muro", Files.readString( downloaded().resolve( "world/region/r.3.3.mca" ) ) );
+		assertEquals( "lunes", Files.readString( server.resolve( "world/level.dat" ) ) );
 	}
 
 	@Test
@@ -279,8 +305,11 @@ class WorldCopiesTest
 		commits.append( "]" );
 		api.createContext( "/", exchange ->
 		{
-			boolean older = exchange.getRequestURI().getQuery().contains( "until" );
-			byte[] body = (older ? "[]" : commits.toString()).getBytes( StandardCharsets.UTF_8 );
+			String asked  = exchange.getRequestURI().toString();
+			String answer = asked.contains( "/git/matching-refs/heads/other-copy-" ) ? "[{\"ref\":\"refs/heads/other-copy-Vikkavv-1\",\"object\":{\"sha\":\"victor\"}}]"
+					: asked.contains( "/git/commits/victor" ) ? "{\"author\":{\"name\":\"Vikkavv\",\"date\":\"" + Instant.now().minusSeconds( 7200 ) + "\"}}"
+					: asked.contains( "until" ) ? "[]" : commits.toString();
+			byte[] body   = answer.getBytes( StandardCharsets.UTF_8 );
 			exchange.sendResponseHeaders( 200, body.length );
 			exchange.getResponseBody().write( body );
 			exchange.close();
@@ -289,7 +318,9 @@ class WorldCopiesTest
 		System.setProperty( "endershare.githubApiBase", "http://127.0.0.1:" + api.getAddress().getPort() );
 		try
 		{
-			assertEquals( List.of( "sha0", "sha3", "sha5" ), WorldCopies.of( "DCV05/farmland_mc" ).stream().map( WorldCopies.Copy::commit ).toList() );
+			List<WorldCopies.Copy> listed = WorldCopies.of( "DCV05/farmland_mc" );
+			assertEquals( List.of( "sha0", "sha3", "sha5", "victor" ), listed.stream().map( WorldCopies.Copy::commit ).toList() );
+			assertEquals( new WorldCopies.Copy( "victor", listed.get( 3 ).at(), "Vikkavv", WorldCopies.Origin.ASIDE ), listed.get( 3 ) );
 		}
 		finally
 		{

@@ -491,6 +491,7 @@ public final class MinecraftDashboard extends JPanel
 	private String copiesProblem = "";
 	private List<Object> renderedCopies = List.of();
 	private final JTextArea backupNote = Ui.paragraph( "", TEXT_MUTED );
+	private final JPanel backupNoteRow = Ui.padded( backupNote );
 	private final UiButton backupAction = new UiButton( "", ButtonKind.SECONDARY );
 	private final UiButton inviteButton = new UiButton( "", ButtonKind.SECONDARY );
 
@@ -1002,7 +1003,7 @@ public final class MinecraftDashboard extends JPanel
 				Ui.row( fixedLabel( () -> tr( "Last copy" ) ), backupLast ), backupNextRow,
 				Ui.row( fixedLabel( () -> tr( "Account" ) ), backupAccount ),
 				Ui.row( fixedLabel( () -> tr( "Repository" ) ), backupRepository ),
-				Ui.padded( backupNote ) );
+				backupNoteRow );
 
 		inviteButton.addActionListener( event -> actions.inviteHost() );
 		bind( () -> inviteButton.setText( tr( "Invite" ) ) );
@@ -1031,7 +1032,8 @@ public final class MinecraftDashboard extends JPanel
 			return;
 		renderedCopies = next;
 		copiesList.removeAll();
-		copiesRetry.setVisible( !copiesProblem.isBlank() );
+		// Sin conexion, el «reintentar» de arriba vale para las dos cosas
+		copiesRetry.setVisible( !copiesProblem.isBlank() && !"OFFLINE".equals( state.syncState() ) );
 		if( !state.githubAuthenticated() )
 			copiesList.add( Ui.padded( Ui.paragraph( tr( "Sign in to GitHub to see them." ), TEXT_MUTED ) ) );
 		else if( copies == null )
@@ -1043,7 +1045,7 @@ public final class MinecraftDashboard extends JPanel
 		{
 			if( !worldIdle() )
 			{
-				JPanel hint = Ui.padded( Ui.paragraph( tr( "Stop the world and you can go back to one of these." ), TEXT_MUTED ) );
+				JPanel hint = Ui.padded( Ui.paragraph( tr( "The world has to be stopped to go back to one of these." ), TEXT_MUTED ) );
 				hint.setBorder( BorderFactory.createCompoundBorder( Ui.bottomLine(), hint.getBorder() ) );
 				copiesList.add( hint );
 			}
@@ -1066,9 +1068,15 @@ public final class MinecraftDashboard extends JPanel
 
 	private JPanel copyRow( WorldCopies.Copy copy )
 	{
-		Component back = worldIdle() ? Ui.button( tr( "Go back" ), ButtonKind.QUIET, () -> actions.goBackTo( copy ) ) : Ui.stack( 0 );
+		JPanel noButton = Ui.stack( 0 );
+		noButton.setPreferredSize( new Dimension( 0, 32 ) );
+		Component back = worldIdle() ? Ui.button( tr( "Go back" ), ButtonKind.LINK, () -> actions.goBackTo( copy ) ) : noButton;
 		// El nombre solo dice algo cuando la subio otro
 		String who = copy.who().equalsIgnoreCase( state.githubAccount() ) ? "" : copy.who();
+		if( copy.origin() == WorldCopies.Origin.ASIDE )
+			who = tr( "{0}, from another computer", copy.who() );
+		else if( copy.origin() == WorldCopies.Origin.RETURN )
+			who = tr( "Return to an earlier one" );
 		JPanel row = Ui.columns( 16, new double[]{ 190, -1, 0 }, Ui.text( When.exactly( copy.at() ) ), Ui.dim( who ), back );
 		row.setBorder( BorderFactory.createCompoundBorder( Ui.bottomLine(), BorderFactory.createEmptyBorder( 8, 16, 7, 12 ) ) );
 		return row;
@@ -1084,7 +1092,9 @@ public final class MinecraftDashboard extends JPanel
 	private void updatePeople()
 	{
 		boolean shared = people.size() > 1;
-		peopleNote.setText( shared
+		// Sin respuesta la lista viene vacia, y «no hay nadie» seria inventarselo
+		boolean unknown = people.isEmpty() && state.repositoryLinked();
+		peopleNote.setText( unknown ? tr( "GitHub has not said yet." ) : shared
 				? people.stream().map( name -> name.equalsIgnoreCase( state.githubAccount() ) ? tr( "{0}, you", name ) : name )
 						.collect( java.util.stream.Collectors.joining( "\n" ) )
 				: tr( "Whoever you invite can open this world on their computer and carry on where you left it." ) );
@@ -1551,8 +1561,11 @@ public final class MinecraftDashboard extends JPanel
 				: live == 1 ? tr( "1 world open right now." ) : tr( "{0} worlds open right now.", live );
 		long unknown = state.recentServers().stream().filter( entry -> entry.world() != null && !entry.world().known() ).count();
 		if( unknown > 0 )
-			open += " " + (unknown == 1 ? tr( "Of 1 it is not known: GitHub is not answering." )
-					: tr( "Of {0} it is not known: GitHub is not answering.", unknown ));
+		{
+			String which = state.recentServers().stream().filter( entry -> entry.world() != null && !entry.world().known() )
+					.map( ServerEntry::name ).limit( 3 ).collect( java.util.stream.Collectors.joining( ", " ) );
+			open += " " + tr( "It is not known about {0}: GitHub is not answering.", which );
+		}
 		if( invitations == 0 )
 			return open;
 		return open + " " + (invitations == 1 ? tr( "1 invitation to accept." ) : tr( "{0} invitations to accept.", invitations ));
@@ -1663,7 +1676,7 @@ public final class MinecraftDashboard extends JPanel
 			Ui.mark( updatesState, Status.WARN, answered == null ? tr( "GitHub has not answered yet" )
 					: tr( "Not checked since {0}", When.at( answered ) ) );
 		else
-			Ui.mark( updatesState, Status.NONE, answered == null ? tr( "Checking" ) : tr( "You have the latest. Checked {0}", When.at( answered ) ) );
+			Ui.mark( updatesState, answered == null ? Status.BUSY : Status.OK, answered == null ? tr( "Checking" ) : tr( "You have the latest. Checked {0}", When.at( answered ) ) );
 	}
 
 	private void updateBackups()
@@ -1680,6 +1693,8 @@ public final class MinecraftDashboard extends JPanel
 		backupNext.setText( stuck ? tr( "When that is fixed" ) : next == null ? tr( "When you stop" ) : When.at( next ) );
 		backupAccount.setText( state.githubAuthenticated() ? state.githubAccount() : tr( "Not signed in" ) );
 		backupRepository.setText( state.repositoryLinked() ? state.repository() : "—" );
+		// Con la copia parada, como se copia normalmente no le sirve a nadie
+		backupNoteRow.setVisible( !copiesFailing() );
 		if( !state.githubAuthenticated() )
 		{
 			backupAction.setText( tr( "Sign in" ) );
@@ -1968,7 +1983,7 @@ public final class MinecraftDashboard extends JPanel
 		else if( entry.kind() == Kind.BROKEN )
 			Ui.mark( mark, Status.WARN, tr( "Cannot start" ) );
 		else if( entry.world() != null && !entry.world().known() )
-			Ui.mark( mark, Status.WARN, tr( "No connection" ) );
+			Ui.mark( mark, Status.WARN, tr( "No answer" ) );
 		else if( entry.world() != null )
 			Ui.mark( mark, entry.world().live() ? Status.OK : Status.NONE, entry.world().live() ? tr( "Open now" ) : tr( "Free" ) );
 		else

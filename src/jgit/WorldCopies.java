@@ -3,7 +3,6 @@ package jgit;
 import static app.Texts.tr;
 
 import java.io.IOException;
-import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -50,15 +49,26 @@ public final class WorldCopies
 	private static final String RETURN  = "World back to ";
 	private static final int DAYS_BACK  = 14;
 
-	/**
-	 * @param who    el nombre con el que se subió
-	 * @param isBack si es una vuelta a otra copia y no una partida
-	 */
-	public record Copy( String commit, Instant at, String who, boolean isBack )
+	public enum Origin
+	{
+		PLAYED,
+		/** Una vuelta a otra copia, no una partida. */
+		RETURN,
+		/** Lo que alguien subió desde otro ordenador y quedó en su propia rama. */
+		ASIDE
+	}
+
+	/** @param who el nombre con el que se subió */
+	public record Copy( String commit, Instant at, String who, Origin origin )
 	{
 		public Copy( String commit, Instant at, String who )
 		{
-			this( commit, at, who, false );
+			this( commit, at, who, Origin.PLAYED );
+		}
+
+		private boolean isBack()
+		{
+			return origin == Origin.RETURN;
 		}
 	}
 
@@ -93,7 +103,35 @@ public final class WorldCopies
 				oldest = dayOf( found.get( found.size() - 1 ) );
 			}
 		}
-		return thin( found, Instant.now() );
+		List<Copy> result = new ArrayList<>( thin( found, Instant.now() ) );
+		result.addAll( keptAside( repoFullName, token ) );
+		result.sort( java.util.Comparator.comparing( Copy::at ).reversed() );
+		return List.copyOf( result );
+	}
+
+	private static final int ASIDE_SHOWN = 10;
+
+	/** Lo que quedó aparte sale en la misma lista: es la única forma de llegar a ello sin saber de Git. */
+	private static List<Copy> keptAside( String repoFullName, String token ) throws Exception
+	{
+		String repo      = GitUtils.githubApiBase() + "/repos/" + HostLock.encodedRepo( repoFullName );
+		JsonNode refs    = get( repo + "/git/matching-refs/heads/" + GitUtils.OTHER_COPY_PREFIX, token );
+		List<Copy> result = new ArrayList<>();
+		for( int index = Math.max( 0, refs.size() - ASIDE_SHOWN ); index < refs.size(); index++ )
+		{
+			String commit   = refs.get( index ).path( "object" ).path( "sha" ).asText();
+			JsonNode author = get( repo + "/git/commits/" + commit, token ).path( "author" );
+			result.add( new Copy( commit, Instant.parse( author.path( "date" ).asText() ), author.path( "name" ).asText(), Origin.ASIDE ) );
+		}
+		return result;
+	}
+
+	private static JsonNode get( String url, String token ) throws Exception
+	{
+		HttpResponse<String> response = GitUtils.HTTP_CLIENT.send( GitUtils.authenticatedRequest( url, token ).GET().build(), HttpResponse.BodyHandlers.ofString() );
+		if( response.statusCode() != 200 )
+			throw new IOException( "Copies list failed: " + response.statusCode() );
+		return GitUtils.JSON_MAPPER.readTree( response.body() );
 	}
 
 	private static LocalDate dayOf( Copy copy )
@@ -125,20 +163,16 @@ public final class WorldCopies
 	private static List<Copy> ask( String repoFullName, String token, String query ) throws Exception
 	{
 		String url = GitUtils.githubApiBase() + "/repos/" + HostLock.encodedRepo( repoFullName ) + "/commits?" + query;
-		HttpRequest request = GitUtils.authenticatedRequest( url, token ).GET().build();
-		HttpResponse<String> response = GitUtils.HTTP_CLIENT.send( request, HttpResponse.BodyHandlers.ofString() );
-		if( response.statusCode() != 200 )
-			throw new IOException( "Copies list failed: " + response.statusCode() );
-
 		List<Copy> result = new ArrayList<>();
-		for( JsonNode commit : GitUtils.JSON_MAPPER.readTree( response.body() ) )
+		for( JsonNode commit : get( url, token ) )
 		{
 			String message = commit.path( "commit" ).path( "message" ).asText( "" );
 			JsonNode author = commit.path( "commit" ).path( "author" );
 			Matcher copy = COPY.matcher( message );
 			boolean back = message.startsWith( RETURN );
 			if( back || copy.matches() && copy.group( 1 ).equals( copy.group( 2 ) ) )
-				result.add( new Copy( commit.path( "sha" ).asText(), Instant.parse( author.path( "date" ).asText() ), author.path( "name" ).asText(), back ) );
+				result.add( new Copy( commit.path( "sha" ).asText(), Instant.parse( author.path( "date" ).asText() ), author.path( "name" ).asText(),
+						back ? Origin.RETURN : Origin.PLAYED ) );
 		}
 		return result;
 	}

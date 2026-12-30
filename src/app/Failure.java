@@ -44,7 +44,7 @@ public enum Failure
 	{
 		return switch( this )
 		{
-			case NO_NETWORK -> tr( "there is no connection to GitHub" );
+			case NO_NETWORK -> tr( "there is no internet connection" );
 			case GITHUB_DOWN -> tr( "GitHub is not answering" );
 			case MINECRAFT_SILENT -> tr( "Minecraft has not confirmed that it saved" );
 			case FILE_IN_USE -> tr( "another program is using the world files" );

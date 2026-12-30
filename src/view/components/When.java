@@ -47,6 +47,12 @@ public final class When
 		return day.isBefore( LocalDate.now().minusDays( 1 ) ) ? tr( "{0} at {1}", at( moment ), hour( moment ) ) : at( moment );
 	}
 
+	/** Detras de «desde»: «las 21:14», «ayer a las 23:50». */
+	public static String from( Instant moment )
+	{
+		return isToday( moment ) ? tr( "{0} today", hour( moment ) ) : at( moment );
+	}
+
 	/** Dentro de una frase, lo de hoy no necesita decir que es hoy: «a las 21:14». */
 	public static String soon( Instant moment )
 	{

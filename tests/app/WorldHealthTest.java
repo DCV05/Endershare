@@ -87,6 +87,16 @@ class WorldHealthTest
 		assertEquals( 1, onTheDesktop.size() );
 	}
 
+	/** Dos avisos a la vez no pueden decir uno que se pierde y otro que esta a salvo. */
+	@Test
+	void nothingIsCalledSafeWhileFilesChangeBelow()
+	{
+		health.copyFailed( Failure.SESSION_EXPIRED );
+		assertTrue( health.lines().get( 0 ).what().contains( "safe on this computer" ), health.lines().toString() );
+		health.raise( Kind.CHANGED_BELOW, Severity.SERIOUS, Remedy.STOP_WORLD, () -> "cambiados" );
+		assertTrue( health.lines().stream().noneMatch( line -> line.what().contains( "safe on this computer" ) ), health.lines().toString() );
+	}
+
 	@Test
 	void whatDoesNotFitSaysWhichFile()
 	{

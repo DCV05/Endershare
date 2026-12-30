@@ -225,8 +225,8 @@ class MinecraftDashboardTest
 				.worlds( List.of( new ServerEntry( "farm", "/w/farm", "Fabric", Kind.LOCAL, false, World.unknown(), null, null ) ) ) );
 		show( dashboard, Page.SERVERS );
 		String text = visibleText( dashboard );
-		assertTrue( text.contains( "No connection" ) && !text.contains( "Free" ), text );
-		assertTrue( text.contains( "Of 1 it is not known" ), text );
+		assertTrue( text.contains( "No answer" ) && !text.contains( "Free" ), text );
+		assertTrue( text.contains( "It is not known about" ), text );
 		assertEquals( List.of( "Retry now" ), rowButtons( dashboard ), "no se arranca un mundo que puede tener otro" );
 	}
 
@@ -240,7 +240,7 @@ class MinecraftDashboardTest
 		assertTrue( asked.contains( "findCopies" ) );
 		SwingUtilities.invokeAndWait( () -> dashboard.showCopies( List.of( newest, copy ), "" ) );
 		String text = visibleText( dashboard );
-		assertTrue( text.contains( "Vikkavv" ) && text.contains( "Stop the world and" ) && !text.contains( "Go back" ), text );
+		assertTrue( text.contains( "Vikkavv" ) && text.contains( "has to be stopped" ) && !text.contains( "Go back" ), text );
 
 		update( dashboard, state( Phase.OFFLINE ) );
 		click( dashboard, "Go back" );

@@ -61,7 +61,9 @@ final class HealthBanner extends JPanel
 	{
 		// El color no va solo: marca y palabra delante, como en el resto de la aplicacion
 		JLabel mark = Ui.text( "" );
-		Ui.mark( mark, status( line.severity() ), word( line.severity() ) );
+		mark.setText( word( line.severity() ) );
+		if( line.severity() != Severity.NOTICE )
+			Ui.mark( mark, status( line.severity() ), word( line.severity() ) );
 		boolean alreadyInTheHeader = line.remedy() == Remedy.STOP_WORLD;
 		JPanel content = alreadyInTheHeader
 				? Ui.columns( 16, new double[]{ MARK_WIDTH, -1 }, mark, Ui.paragraph( line.what(), TEXT ) )
@@ -101,7 +103,7 @@ final class HealthBanner extends JPanel
 		return switch( severity )
 		{
 			case SERIOUS -> tr( "Serious" );
-			case WARNING -> tr( "Attention" );
+			case WARNING -> tr( "Check it" );
 			case NOTICE -> tr( "Notice" );
 		};
 	}

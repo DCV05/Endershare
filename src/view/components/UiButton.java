@@ -102,7 +102,7 @@ public class UiButton extends JButton
 		{
 			case PRIMARY -> DashboardTheme.ACCENT;
 			case DANGER -> hovered ? DashboardTheme.STOP : null;
-			case SECONDARY, QUIET -> hovered ? DashboardTheme.HOVER_BACKGROUND : null;
+			case SECONDARY, QUIET, LINK -> hovered ? DashboardTheme.HOVER_BACKGROUND : null;
 		};
 		Color ink = switch( kind )
 		{
@@ -110,13 +110,14 @@ public class UiButton extends JButton
 			case DANGER -> hovered ? DashboardTheme.PANEL_BACKGROUND : DashboardTheme.STOP;
 			case SECONDARY -> DashboardTheme.TEXT;
 			case QUIET -> hovered ? DashboardTheme.TEXT : DashboardTheme.TEXT_MUTED;
+			case LINK -> DashboardTheme.ACCENT;
 		};
 		Color edge = switch( kind )
 		{
 			case PRIMARY -> DashboardTheme.ACCENT;
 			case DANGER -> DashboardTheme.STOP;
 			case SECONDARY -> hovered ? DashboardTheme.TEXT_MUTED : DashboardTheme.BORDER;
-			case QUIET -> null;
+			case QUIET, LINK -> null;
 		};
 		if( fill != null )
 		{
