@@ -58,6 +58,24 @@ class FreshHttpTest
 		}
 	}
 
+	/** Una noche sin internet son miles de fallos: no pueden dejar un hilo cada uno. */
+	@Test
+	void manyFailuresDoNotPileUpThreads() throws Exception
+	{
+		int closedPort;
+		try (ServerSocket taken = new ServerSocket( 0, 1, InetAddress.getLoopbackAddress() ))
+		{
+			closedPort = taken.getLocalPort();
+		}
+		FreshHttp http      = new FreshHttp( Duration.ofSeconds( 1 ) );
+		HttpRequest request = HttpRequest.newBuilder( URI.create( "http://127.0.0.1:" + closedPort + "/" ) ).build();
+		for( int failure = 0; failure < 300; failure++ )
+			assertThrows( java.io.IOException.class, () -> http.send( request, HttpResponse.BodyHandlers.ofString() ) );
+		Thread.sleep( 500 );
+		long alive = Thread.getAllStackTraces().keySet().stream().filter( thread -> thread.getName().contains( "SelectorManager" ) ).count();
+		org.junit.jupiter.api.Assertions.assertTrue( alive < 50, alive + " hilos" );
+	}
+
 	private static void answer( Socket connection, java.util.function.BooleanSupplier isDead )
 	{
 		try (connection)

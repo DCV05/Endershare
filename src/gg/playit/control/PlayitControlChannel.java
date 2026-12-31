@@ -76,7 +76,8 @@ public class PlayitControlChannel implements Closeable
 				this.sendPing( now );
 			}
 
-			var tillExpire = this.registered.expiresAt - now;
+			/* The expiry is told in the clock of playit; the one of this computer can be wrong */
+			var tillExpire = this.registered.expiresAt - (latestPong == null ? now : latestPong.serverNow);
 			if( tillExpire < 60_000 && 10_000 < now - lastKeepAlive )
 			{
 				log.info( "send keep alive" );

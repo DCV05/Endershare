@@ -46,7 +46,12 @@ public final class FreshHttp
 			{
 				// Con varias peticiones a la vez fallan todas: solo la primera cambia de cliente
 				if( client == used )
+				{
 					client = open();
+					// Deja acabar lo que tuviera en marcha y suelta su hilo: sin internet se falla
+					// cada pocos segundos, y eran miles hasta que Java hacia limpieza
+					used.shutdown();
+				}
 			}
 			throw noAnswer;
 		}

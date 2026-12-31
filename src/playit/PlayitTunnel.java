@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.security.SecureRandom;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -85,8 +86,14 @@ public final class PlayitTunnel
 
 	private final Opener opener;
 	private final Predicate<String> answers;
+	/** Si por dentro tampoco contesta ( aun carga, o no enseña su estado ), la culpa no es del tunel. */
+	private final BooleanSupplier isWorldAnswering;
+	/** Todos los del mundo comparten la clave: si otro lo ha cogido, la direccion ahora es suya. */
+	private final BooleanSupplier isTakenByOther;
 	private volatile String reconnectReason;
 	private String loggedReason;
+	private static final String TAKEN  = "El mundo esta ahora a nombre de otro: no se le quita la direccion";
+	static volatile long takenMillis   = 30_000;
 
 	/** Una llamada de prueba cada minuto; con problemas, mas seguido. */
 	static volatile long checkMillis       = 60_000;
@@ -101,16 +108,21 @@ public final class PlayitTunnel
 	private final Object connectionsSync = new Object();
 	private final Set<String> activeConnections = new HashSet<>();
 
-	public PlayitTunnel( String secretKey, int minecraftPort, Consumer<String> activity )
+	/** @param isTakenByOther si el mundo esta ahora a nombre de otro; solo se pregunta al volver de un corte */
+	public PlayitTunnel( String secretKey, int minecraftPort, Consumer<String> activity, BooleanSupplier isTakenByOther )
 	{
 		this( secretKey, minecraftPort, activity, () -> PlayitControlChannel.setup( secretKey, AGENT_VERSION ),
-				address -> app.ServerPing.ping( address ).reachable() );
+				address -> app.ServerPing.ping( address ).reachable(),
+				() -> app.ServerPing.ping( "127.0.0.1:" + minecraftPort ).reachable(), isTakenByOther );
 	}
 
-	PlayitTunnel( String secretKey, int minecraftPort, Consumer<String> activity, Opener opener, Predicate<String> answers )
+	PlayitTunnel( String secretKey, int minecraftPort, Consumer<String> activity, Opener opener, Predicate<String> answers,
+			BooleanSupplier isWorldAnswering, BooleanSupplier isTakenByOther )
 	{
 		this.opener  = opener;
 		this.answers = answers;
+		this.isWorldAnswering = isWorldAnswering;
+		this.isTakenByOther   = isTakenByOther;
 		this.secretKey = secretKey;
 		this.minecraftPort = minecraftPort;
 		this.activity = activity == null ? message ->
@@ -403,6 +415,7 @@ public final class PlayitTunnel
 		app.WorldHealth health = app.WorldHealth.current();
 		long silentSince = 0;
 		int failed       = 0;
+		int calls        = 0;
 		try
 		{
 			while( running )
@@ -410,7 +423,12 @@ public final class PlayitTunnel
 				Thread.sleep( failed > 0 || publicAddress == null ? troubledMillis : checkMillis );
 				String address = publicAddress;
 				if( address == null )
+				{
+					// Playit no dio la direccion al abrir: el canal nuevo la vuelve a pedir
+					if( phase == Phase.ONLINE )
+						reconnect( "falta la direccion" );
 					continue;
+				}
 				boolean isAnswering = answers.test( address );
 				// Parar el mundo mientras se llama no es un fallo
 				if( !running )
@@ -423,22 +441,34 @@ public final class PlayitTunnel
 						activity.accept( tr( "The public address works again" ) );
 					}
 					failed = 0;
+					calls  = 0;
 					health.settle( app.WorldHealth.Kind.NOT_REACHABLE );
+					continue;
+				}
+				if( !isWorldAnswering.getAsBoolean() )
+				{
+					failed = 0;
 					continue;
 				}
 				failed++;
 				if( failed == 1 )
 					silentSince = System.nanoTime();
 				// Una llamada perdida le pasa a cualquiera; dos seguidas ya no
-				boolean isSettled = phase == Phase.ONLINE && System.nanoTime() - openedNanos >= settleMillis * 1_000_000L;
+				// Y si colgar no lo arregla, cada vez se espera el doble, hasta ocho minutos: hay
+				// redes desde las que uno no llega a su propia direccion
+				boolean isSettled = phase == Phase.ONLINE && System.nanoTime() - openedNanos >= (settleMillis << Math.min( calls, 4 )) * 1_000_000L;
 				if( failed >= 2 && isSettled )
 				{
+					calls++;
 					app.Log.event( "PUBLIC_ADDRESS", "No contesta desde fuera ( " + failed + " veces ): se reconecta" );
 					reconnect( "la direccion no contesta desde fuera" );
 				}
 				if( failed >= 2 && System.nanoTime() - silentSince >= noticeAfterMillis * 1_000_000L )
 					health.raise( app.WorldHealth.Kind.NOT_REACHABLE, app.WorldHealth.Severity.WARNING, app.WorldHealth.Remedy.RECONNECT,
 							() -> tr( "Nobody can join from outside: the public address is not answering. It keeps trying by itself." ) );
+				// stop() pudo quitar el aviso justo antes de ponerlo
+				if( !running )
+					health.settle( app.WorldHealth.Kind.NOT_REACHABLE );
 			}
 		}
 		catch( InterruptedException stopped )
@@ -454,7 +484,7 @@ public final class PlayitTunnel
 			publicAddress = ensureTunnel( secretKey );
 			activity.accept( tr( "Public address ready: {0}", publicAddress ) );
 		}
-		catch( IOException failure )
+		catch( IOException | RuntimeException failure )
 		{
 			phase = failure.getMessage() != null && failure.getMessage().contains( "invalid authentication" )
 					? Phase.INVALID_AUTH
@@ -464,8 +494,29 @@ public final class PlayitTunnel
 				return;
 		}
 
+		boolean isFirst = true;
 		while( running )
 		{
+			try
+			{
+				// Tras un corte largo otro ha podido abrir el mundo: pelearse por la direccion
+				// echaria a la gente de los dos cada pocos segundos
+				if( !isFirst && isTakenByOther.getAsBoolean() )
+				{
+					phase = Phase.ERROR;
+					if( !TAKEN.equals( loggedReason ) )
+						app.Log.event( "PUBLIC_ADDRESS", TAKEN );
+					loggedReason = TAKEN;
+					Thread.sleep( takenMillis );
+					continue;
+				}
+			}
+			catch( InterruptedException stopped )
+			{
+				Thread.currentThread().interrupt();
+				return;
+			}
+			isFirst = false;
 			try (PlayitControlChannel channel = opener.open())
 			{
 				phase       = Phase.ONLINE;
@@ -484,7 +535,7 @@ public final class PlayitTunnel
 						publicAddress = ensureTunnel( secretKey );
 						activity.accept( tr( "Public address ready: {0}", publicAddress ) );
 					}
-					catch( IOException stillFailing )
+					catch( IOException | RuntimeException stillFailing )
 					{
 						activity.accept( tr( "The public address does not work: {0}", stillFailing.getMessage() ) );
 					}

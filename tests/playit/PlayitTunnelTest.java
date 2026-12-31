@@ -37,6 +37,7 @@ class PlayitTunnelTest
 	private int tunnelCreateCalls = 0;
 	private boolean tunnelExists = false;
 	private boolean rejectSecret = false;
+	private volatile int failingCalls = 0;
 
 	@BeforeEach
 	void startApi() throws Exception
@@ -106,6 +107,8 @@ class PlayitTunnelTest
 	private final java.util.List<BreakableChannel> opened = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private final java.util.List<String> said = new java.util.concurrent.CopyOnWriteArrayList<>();
 	private volatile boolean answersFromOutside = true;
+	private volatile boolean answersInside      = true;
+	private volatile boolean takenByOther       = false;
 
 	private static final class BreakableChannel extends gg.playit.control.PlayitControlChannel
 	{
@@ -148,13 +151,14 @@ class PlayitTunnelTest
 		PlayitTunnel.troubledMillis    = 40;
 		PlayitTunnel.noticeAfterMillis = 200;
 		PlayitTunnel.settleMillis      = 0;
+		PlayitTunnel.takenMillis       = 20;
 		app.WorldHealth.current().otherWorld();
 		return new PlayitTunnel( "secret-key-0123456789-0123456789-xx", 25565, said::add, () ->
 		{
 			BreakableChannel channel = new BreakableChannel();
 			opened.add( channel );
 			return channel;
-		}, address -> answersFromOutside );
+		}, address -> answersFromOutside, () -> answersInside, () -> takenByOther );
 	}
 
 	@AfterEach
@@ -165,6 +169,7 @@ class PlayitTunnelTest
 		PlayitTunnel.troubledMillis    = 10_000;
 		PlayitTunnel.noticeAfterMillis = 60_000;
 		PlayitTunnel.settleMillis      = 30_000;
+		PlayitTunnel.takenMillis       = 30_000;
 		app.WorldHealth.current().otherWorld();
 	}
 
@@ -253,6 +258,67 @@ class PlayitTunnelTest
 		{
 			eventually( "lo dice", PlayitTunnelTest::isTold );
 			assertEquals( 1, opened.size() );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** Un servidor que no enseña su estado, o que aun esta cargando: el tunel no tiene la culpa. */
+	@Test
+	void aWorldThatDoesNotAnswerInsideIsNotBlamedOnTheTunnel() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		answersFromOutside  = false;
+		answersInside       = false;
+		tunnel.start();
+		try
+		{
+			eventually( "se abre", () -> opened.size() == 1 && tunnel.publicAddress() != null );
+			Thread.sleep( 600 );
+			assertEquals( 1, opened.size() );
+			assertFalse( isTold() );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** Tras un corte largo otro abrio el mundo: la direccion es suya hasta que lo suelte. */
+	@Test
+	void theAddressIsNotTakenFromWhoeverHasTheWorldNow() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		tunnel.start();
+		try
+		{
+			eventually( "se abre", () -> opened.size() == 1 );
+			takenByOther = true;
+			opened.get( 0 ).lost = "playit no contesta";
+			eventually( "se suelta", () -> opened.get( 0 ).closed );
+			Thread.sleep( 300 );
+			assertEquals( 1, opened.size() );
+			takenByOther = false;
+			eventually( "vuelve cuando queda libre", () -> opened.size() == 2 );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** La API de playit falla justo al abrir el mundo: sin direccion no habia a quien llamar. */
+	@Test
+	void theAddressIsAskedAgainWhenPlayitFailedAtTheStart() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		failingCalls        = 3;
+		tunnel.start();
+		try
+		{
+			eventually( "consigue la direccion", () -> tunnel.publicAddress() != null );
 		}
 		finally
 		{
@@ -380,6 +446,12 @@ class PlayitTunnelTest
 						"{\"status\":\"success\",\"data\":{\"secret_key\":\"secret-key-0123456789-0123456789-xx\"}}" );
 				case "/v1/agents/rundata" ->
 				{
+					if( failingCalls > 0 )
+					{
+						failingCalls--;
+						respond( exchange, 500, "{\"status\":\"error\",\"data\":\"down\"}" );
+						return;
+					}
 					if( rejectSecret )
 					{
 						respond( exchange, 401, "{\"status\":\"error\",\"data\":\"unauthorized\"}" );
