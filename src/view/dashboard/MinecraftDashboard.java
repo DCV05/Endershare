@@ -327,6 +327,10 @@ public final class MinecraftDashboard extends JPanel
 		default void copyNow()
 		{
 		}
+		/** Cuelga y vuelve a llamar al servicio que da la direccion publica. */
+		default void reconnectPublicAddress()
+		{
+		}
 		/** Pide a GitHub las copias del mundo abierto; llegan con {@link #showCopies}. */
 		default void findCopies()
 		{
@@ -1664,6 +1668,7 @@ public final class MinecraftDashboard extends JPanel
 		switch( line.remedy() )
 		{
 			case RETRY_COPY -> actions.copyNow();
+			case RECONNECT -> actions.reconnectPublicAddress();
 			case SIGN_IN -> actions.signIntoGitHub();
 			case STOP_WORLD -> actions.toggleServer();
 			case COPY_REPORT ->

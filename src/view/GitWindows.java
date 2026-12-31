@@ -4,7 +4,6 @@ import static app.Texts.tr;
 
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -34,7 +33,7 @@ public final class GitWindows
 	/** La pagina de GitHub ya rellena: solo queda pulsar «Generate token». */
 	private static final String NEW_TOKEN_URL = "https://github.com/settings/tokens/new?scopes=repo&description=Endershare";
 	private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds( 20 );
-	private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder().connectTimeout( REQUEST_TIMEOUT ).build();
+	private static final app.FreshHttp HTTP_CLIENT = new app.FreshHttp( REQUEST_TIMEOUT );
 	private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 
 	private GitWindows()

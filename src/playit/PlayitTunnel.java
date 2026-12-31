@@ -9,6 +9,7 @@ import java.security.SecureRandom;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import gg.playit.api.ApiClient;
 import gg.playit.api.ApiClientException;
@@ -74,12 +75,39 @@ public final class PlayitTunnel
 	private volatile String publicAddress;
 	private volatile boolean running;
 	private Thread worker;
+	private Thread watcher;
+
+	/** Abre el canal con playit; en las pruebas, uno que se corta cuando se le pide. */
+	interface Opener
+	{
+		PlayitControlChannel open() throws IOException;
+	}
+
+	private final Opener opener;
+	private final Predicate<String> answers;
+	private volatile String reconnectReason;
+	private String loggedReason;
+
+	/** Una llamada de prueba cada minuto; con problemas, mas seguido. */
+	static volatile long checkMillis       = 60_000;
+	static volatile long troubledMillis    = 10_000;
+	static volatile long retryMillis       = 5_000;
+	/** Reconectar tarda unos segundos: antes de este rato no se molesta a nadie. */
+	static volatile long noticeAfterMillis = 60_000;
 
 	private final Object connectionsSync = new Object();
 	private final Set<String> activeConnections = new HashSet<>();
 
 	public PlayitTunnel( String secretKey, int minecraftPort, Consumer<String> activity )
 	{
+		this( secretKey, minecraftPort, activity, () -> PlayitControlChannel.setup( secretKey, AGENT_VERSION ),
+				address -> app.ServerPing.ping( address ).reachable() );
+	}
+
+	PlayitTunnel( String secretKey, int minecraftPort, Consumer<String> activity, Opener opener, Predicate<String> answers )
+	{
+		this.opener  = opener;
+		this.answers = answers;
 		this.secretKey = secretKey;
 		this.minecraftPort = minecraftPort;
 		this.activity = activity == null ? message ->
@@ -321,6 +349,15 @@ public final class PlayitTunnel
 		worker = new Thread( this::runWorker, "endershare-playit-tunnel" );
 		worker.setDaemon( true );
 		worker.start();
+		watcher = new Thread( this::watchFromOutside, "endershare-playit-check" );
+		watcher.setDaemon( true );
+		watcher.start();
+	}
+
+	/** Cuelga y vuelve a llamar. La direccion no cambia. */
+	public void reconnect( String reason )
+	{
+		reconnectReason = reason;
 	}
 
 	/** Stops the worker and waits briefly for the control channel to close. */
@@ -340,6 +377,69 @@ public final class PlayitTunnel
 				Thread.currentThread().interrupt();
 			}
 			worker = null;
+		}
+		if( watcher != null )
+		{
+			watcher.interrupt();
+			watcher = null;
+		}
+		app.WorldHealth.current().settle( app.WorldHealth.Kind.NOT_REACHABLE );
+	}
+
+	/**
+	 * Llama a la direccion publica como lo haria un amigo. Es la unica prueba que
+	 * vale: por dentro el mundo contesta siempre, y el tunel puede darse por bueno
+	 * estando mudo. Ademas, el Endershare de los demas da un mundo por abandonado
+	 * si no contesta en diez minutos, y deja abrir otra copia.
+	 *
+	 * Pipeline: esperar → llamar → contesta: quitar el aviso
+	 *                            → no contesta dos veces: reconectar → sigue sin contestar: avisar
+	 */
+	private void watchFromOutside()
+	{
+		app.WorldHealth health = app.WorldHealth.current();
+		long silentSince = 0;
+		int failed       = 0;
+		try
+		{
+			while( running )
+			{
+				Thread.sleep( failed > 0 || publicAddress == null ? troubledMillis : checkMillis );
+				String address = publicAddress;
+				if( address == null )
+					continue;
+				boolean isAnswering = answers.test( address );
+				// Parar el mundo mientras se llama no es un fallo
+				if( !running )
+					break;
+				if( isAnswering )
+				{
+					if( failed >= 2 )
+					{
+						app.Log.event( "PUBLIC_ADDRESS", "Vuelve a contestar tras " + (System.nanoTime() - silentSince) / 1_000_000_000L + " s" );
+						activity.accept( tr( "The public address works again" ) );
+					}
+					failed = 0;
+					health.settle( app.WorldHealth.Kind.NOT_REACHABLE );
+					continue;
+				}
+				failed++;
+				if( failed == 1 )
+					silentSince = System.nanoTime();
+				// Una llamada perdida le pasa a cualquiera; dos seguidas ya no
+				if( failed % 2 == 0 )
+				{
+					app.Log.event( "PUBLIC_ADDRESS", "No contesta desde fuera ( " + failed + " veces ): se reconecta" );
+					reconnect( "la direccion no contesta desde fuera" );
+				}
+				if( failed >= 2 && System.nanoTime() - silentSince >= noticeAfterMillis * 1_000_000L )
+					health.raise( app.WorldHealth.Kind.NOT_REACHABLE, app.WorldHealth.Severity.WARNING, app.WorldHealth.Remedy.RECONNECT,
+							() -> tr( "Nobody can join from outside: the public address is not answering. It keeps trying by itself." ) );
+			}
+		}
+		catch( InterruptedException stopped )
+		{
+			Thread.currentThread().interrupt();
 		}
 	}
 
@@ -362,9 +462,13 @@ public final class PlayitTunnel
 
 		while( running )
 		{
-			try (PlayitControlChannel channel = PlayitControlChannel.setup( secretKey, AGENT_VERSION ))
+			try (PlayitControlChannel channel = opener.open())
 			{
 				phase = Phase.ONLINE;
+				reconnectReason = null;
+				if( loggedReason != null )
+					app.Log.event( "PUBLIC_ADDRESS", "Canal con playit abierto otra vez" );
+				loggedReason = null;
 
 				// Registrar el canal actualiza la version del agente en playit;
 				// reintentar aqui cura el AgentVersionTooOld de un fallo previo
@@ -384,6 +488,10 @@ public final class PlayitTunnel
 				while( running )
 				{
 					var message = channel.update();
+					// Sin esto, un corte de red dejaba el bucle esperando para siempre
+					String lost = reconnectReason != null ? reconnectReason : channel.whyLost();
+					if( lost != null )
+						throw new IOException( lost );
 					if( message.isEmpty() )
 						continue;
 
@@ -413,10 +521,17 @@ public final class PlayitTunnel
 					}
 				}
 			}
-			catch( IOException failure )
+			// Tambien lo inesperado: un mensaje raro de playit mataba este hilo, y la
+			// direccion se quedaba muda sin que nadie lo supiera
+			catch( IOException | RuntimeException failure )
 			{
 				if( !running )
 					break;
+				// Sin internet se intenta cada pocos segundos: se apunta una vez por motivo
+				String reason = reasonOf( failure );
+				if( !reason.equals( loggedReason ) )
+					app.Log.event( "PUBLIC_ADDRESS", "Se cae el canal con playit y se vuelve a abrir: " + reason );
+				loggedReason = reason;
 				if( failure.getMessage() != null && failure.getMessage().contains( "invalid authentication" ) )
 				{
 					phase = Phase.INVALID_AUTH;
@@ -426,7 +541,7 @@ public final class PlayitTunnel
 				phase = Phase.ERROR;
 				try
 				{
-					Thread.sleep( 5000 );
+					Thread.sleep( retryMillis );
 				}
 				catch( InterruptedException interrupted )
 				{
@@ -437,5 +552,11 @@ public final class PlayitTunnel
 			}
 		}
 		phase = Phase.OFF;
+	}
+
+	private static String reasonOf( Exception failure )
+	{
+		Throwable cause = failure.getCause() == null ? failure : failure.getCause();
+		return cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
 	}
 }

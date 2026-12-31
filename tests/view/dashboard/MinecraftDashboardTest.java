@@ -231,6 +231,27 @@ class MinecraftDashboardTest
 	}
 
 	@Test
+	void whenNobodyCanJoinThereIsAButtonToCallAgain() throws Exception
+	{
+		MinecraftDashboard dashboard = open( state( Phase.ONLINE ) );
+		show( dashboard, Page.OVERVIEW );
+		app.WorldHealth health = app.WorldHealth.current();
+		health.worldOpened();
+		try
+		{
+			health.raise( app.WorldHealth.Kind.NOT_REACHABLE, app.WorldHealth.Severity.WARNING, app.WorldHealth.Remedy.RECONNECT, () -> "nobody can join" );
+			SwingUtilities.invokeAndWait( dashboard::updateHealth );
+			assertTrue( visibleText( dashboard ).contains( "nobody can join" ) );
+			click( dashboard, "Retry now" );
+			assertTrue( asked.contains( "reconnect" ), asked.toString() );
+		}
+		finally
+		{
+			health.worldOpened();
+		}
+	}
+
+	@Test
 	void earlierCopiesAreSeenAlwaysAndTouchedOnlyWithTheWorldStopped() throws Exception
 	{
 		jgit.WorldCopies.Copy newest = new jgit.WorldCopies.Copy( "now", java.time.Instant.now(), "DCV05" );
@@ -611,6 +632,11 @@ class MinecraftDashboardTest
 
 	private final class Recorder implements Actions
 	{
+		@Override
+		public void reconnectPublicAddress()
+		{
+			asked.add( "reconnect" );
+		}
 		@Override
 		public void findCopies()
 		{

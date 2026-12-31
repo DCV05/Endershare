@@ -36,6 +36,12 @@ public class PlayitControlChannel implements Closeable
 	private long lastKeepAlive;
 	private long lastPing;
 
+	/** Relojes de este proceso, que no saltan si alguien cambia la hora del ordenador. */
+	static volatile long silenceNanos = 15_000_000_000L;
+	static volatile int receiveMillis = 3_000;
+	private long lastHeard = System.nanoTime();
+	private long lastSession = System.nanoTime();
+
 	/**
 	 * Set up an authenticated control channel.
 	 *
@@ -79,7 +85,7 @@ public class PlayitControlChannel implements Closeable
 				this.sendKeepAlive();
 			}
 
-			this.socket.setSoTimeout( 3_000 );
+			this.socket.setSoTimeout( receiveMillis );
 
 			DatagramPacket rxPacket = new DatagramPacket( new byte[2048], 0, 2048 );
 
@@ -106,6 +112,12 @@ public class PlayitControlChannel implements Closeable
 
 			var read = ControlFeedReader.read( buffer );
 
+			// Un «reconectate» no es estar bien: solo cuentan las respuestas de verdad
+			if( !(read instanceof ControlFeedReader.Error) )
+				this.lastHeard = System.nanoTime();
+			if( read instanceof ControlFeedReader.AgentRegistered || read instanceof ControlFeedReader.Pong alive && alive.sessionExpireAt > alive.serverNow )
+				this.lastSession = System.nanoTime();
+
 			if( read instanceof ControlFeedReader.Pong pong )
 			{
 				this.latestPong = pong;
@@ -126,6 +138,24 @@ public class PlayitControlChannel implements Closeable
 		{
 			throw new IOException( "got unexpected error", e );
 		}
+	}
+
+	/**
+	 * Por que este canal ya no sirve, o {@code null} si va bien. {@link #update()}
+	 * no lo dice: a quien le falta la respuesta le devuelve «nada nuevo», y con un
+	 * corte de red eso es para siempre. Y si el ordenador cambia de red, playit
+	 * sigue contestando a los pings, pero sin sesion: no vuelve a mandar a nadie.
+	 * El 30-dic-2026 un mundo se quedo asi con la direccion muda hasta el dia
+	 * siguiente, y el tunel dado por bueno.
+	 */
+	public String whyLost()
+	{
+		long now = System.nanoTime();
+		if( now - lastHeard > silenceNanos )
+			return "playit no contesta desde hace " + (now - lastHeard) / 1_000_000_000L + " s";
+		if( now - lastSession > silenceNanos )
+			return "playit contesta, pero ya no reconoce esta sesion";
+		return null;
 	}
 
 	private void sendPing( long now ) throws IOException

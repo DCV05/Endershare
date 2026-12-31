@@ -7,7 +7,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -82,7 +81,7 @@ public final class GitUtils
 	// (y con ellos el boton STOP). Valores generosos para mundos grandes.
 	static final int REMOTE_GIT_TIMEOUT_SECONDS = 600;
 	static final int CLONE_TIMEOUT_SECONDS = 1800;
-	static final HttpClient HTTP_CLIENT = HttpClient.newBuilder().connectTimeout( REQUEST_TIMEOUT ).build();
+	static final app.FreshHttp HTTP_CLIENT = new app.FreshHttp( REQUEST_TIMEOUT );
 	static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 	private static final String BACKUP_IGNORE_START = "# BEGIN Endershare MANAGED BACKUP EXCLUDES";
 	private static final String BACKUP_IGNORE_END = "# END Endershare MANAGED BACKUP EXCLUDES";

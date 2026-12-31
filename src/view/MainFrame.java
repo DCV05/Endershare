@@ -814,6 +814,13 @@ public final class MainFrame
 				goBackToCopy( copy );
 			}
 			@Override
+			public void reconnectPublicAddress()
+			{
+				PlayitTunnel tunnel = activePlayitTunnel;
+				if( tunnel != null )
+					tunnel.reconnect( "lo pide la persona" );
+			}
+			@Override
 			public void copyNow()
 			{
 				if( serverIsOn )

@@ -1,4 +1,6 @@
 {
+	"Nobody can join from outside: the public address is not answering. It keeps trying by itself.": "Desde fuera no puede entrar nadie: la dirección pública no contesta. Se sigue intentando sola.",
+	"The public address works again": "La dirección pública vuelve a funcionar",
 	"The world file that another program had changed is back as in the last copy.": "El fichero del mundo que había cambiado otro programa ha vuelto a como estaba en la última copia.",
 	"Another program has changed a world file. What you play in that place is not saved: the world has to be stopped and started again.": "Otro programa ha cambiado un fichero del mundo. Lo que juegues en esa zona no se guarda: hay que parar el mundo y volver a arrancarlo.",
 	"This world is going back to another copy right now. Wait for it to finish.": "Este mundo está volviendo a otra copia ahora mismo. Espera a que termine.",
