@@ -241,7 +241,8 @@ class MinecraftDashboardTest
 		{
 			health.raise( app.WorldHealth.Kind.NOT_REACHABLE, app.WorldHealth.Severity.WARNING, app.WorldHealth.Remedy.RECONNECT, () -> "nobody can join" );
 			SwingUtilities.invokeAndWait( dashboard::updateHealth );
-			assertTrue( visibleText( dashboard ).contains( "nobody can join" ) );
+			String text = visibleText( dashboard );
+			assertTrue( text.contains( "nobody can join" ) && !text.contains( "detail" ), text );
 			click( dashboard, "Retry now" );
 			assertTrue( asked.contains( "reconnect" ), asked.toString() );
 		}

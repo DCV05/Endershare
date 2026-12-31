@@ -1524,7 +1524,8 @@ public final class MinecraftDashboard extends JPanel
 		if( activePage == Page.SERVERS )
 			note = worldsSummary();
 		// La frase del estado va en el Resumen; en las demas solo mientras algo se mueve
-		else if( serverPage && !losing && state.phase() != Phase.ERROR && (activePage == Page.OVERVIEW || state.phase().isBusy()) )
+		// «Ya se puede entrar» encima de «desde fuera no puede entrar nadie» no lo entiende nadie
+		else if( serverPage && !losing && !health.has( app.WorldHealth.Kind.NOT_REACHABLE ) && state.phase() != Phase.ERROR && (activePage == Page.OVERVIEW || state.phase().isBusy()) )
 			note = state.phaseDetail();
 		pageNote.setText( note );
 		pageNote.setVisible( !note.isBlank() );

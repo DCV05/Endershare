@@ -147,6 +147,7 @@ class PlayitTunnelTest
 		PlayitTunnel.checkMillis       = 40;
 		PlayitTunnel.troubledMillis    = 40;
 		PlayitTunnel.noticeAfterMillis = 200;
+		PlayitTunnel.settleMillis      = 0;
 		app.WorldHealth.current().otherWorld();
 		return new PlayitTunnel( "secret-key-0123456789-0123456789-xx", 25565, said::add, () ->
 		{
@@ -163,6 +164,7 @@ class PlayitTunnelTest
 		PlayitTunnel.checkMillis       = 60_000;
 		PlayitTunnel.troubledMillis    = 10_000;
 		PlayitTunnel.noticeAfterMillis = 60_000;
+		PlayitTunnel.settleMillis      = 30_000;
 		app.WorldHealth.current().otherWorld();
 	}
 
@@ -232,6 +234,25 @@ class PlayitTunnelTest
 			answersFromOutside = true;
 			eventually( "quita el aviso", () -> !isTold() );
 			eventually( "lo cuenta", () -> said.stream().anyMatch( line -> line.contains( "works again" ) ) );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** Playit tarda en empezar a mandar gente: si se le cuelga cada vez, no acaba nunca. */
+	@Test
+	void aChannelJustOpenedIsGivenTime() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		PlayitTunnel.settleMillis = 60_000;
+		answersFromOutside        = false;
+		tunnel.start();
+		try
+		{
+			eventually( "lo dice", PlayitTunnelTest::isTold );
+			assertEquals( 1, opened.size() );
 		}
 		finally
 		{

@@ -94,6 +94,9 @@ public final class PlayitTunnel
 	static volatile long retryMillis       = 5_000;
 	/** Reconectar tarda unos segundos: antes de este rato no se molesta a nadie. */
 	static volatile long noticeAfterMillis = 60_000;
+	/** Recien abierto, playit tarda en empezar a mandar gente: colgarle entonces seria no acabar nunca. */
+	static volatile long settleMillis      = 30_000;
+	private volatile long openedNanos;
 
 	private final Object connectionsSync = new Object();
 	private final Set<String> activeConnections = new HashSet<>();
@@ -427,7 +430,8 @@ public final class PlayitTunnel
 				if( failed == 1 )
 					silentSince = System.nanoTime();
 				// Una llamada perdida le pasa a cualquiera; dos seguidas ya no
-				if( failed % 2 == 0 )
+				boolean isSettled = phase == Phase.ONLINE && System.nanoTime() - openedNanos >= settleMillis * 1_000_000L;
+				if( failed >= 2 && isSettled )
 				{
 					app.Log.event( "PUBLIC_ADDRESS", "No contesta desde fuera ( " + failed + " veces ): se reconecta" );
 					reconnect( "la direccion no contesta desde fuera" );
@@ -464,7 +468,8 @@ public final class PlayitTunnel
 		{
 			try (PlayitControlChannel channel = opener.open())
 			{
-				phase = Phase.ONLINE;
+				phase       = Phase.ONLINE;
+				openedNanos = System.nanoTime();
 				reconnectReason = null;
 				if( loggedReason != null )
 					app.Log.event( "PUBLIC_ADDRESS", "Canal con playit abierto otra vez" );
