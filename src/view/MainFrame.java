@@ -814,6 +814,13 @@ public final class MainFrame
 				goBackToCopy( copy );
 			}
 			@Override
+			public void reconnectPublicAddress()
+			{
+				PlayitTunnel tunnel = activePlayitTunnel;
+				if( tunnel != null )
+					tunnel.reconnect( "lo pide la persona" );
+			}
+			@Override
 			public void copyNow()
 			{
 				if( serverIsOn )
@@ -3169,9 +3176,19 @@ public final class MainFrame
 		if( agent == null || !agent.readyToStart() )
 			return;
 		stopPlayitTunnel();
-		activePlayitTunnel = new PlayitTunnel( agent.secret_key, actualServerPort, this::appendDashboardActivity );
+		String repository = activeHostLockRepo;
+		activePlayitTunnel = new PlayitTunnel( agent.secret_key, actualServerPort, this::appendDashboardActivity, () -> isTakenByOther( repository ) );
 		activePlayitTunnel.start();
 		appendDashboardActivity( tr( "Opening the public address" ) );
+	}
+
+	/** Ante la duda no lo es: sin internet no se sabe, y entonces tampoco hay direccion que quitar. */
+	private static boolean isTakenByOther( String repository )
+	{
+		if( repository == null )
+			return false;
+		HostLock.Status status = HostLock.readStatus( repository );
+		return status != null && status.known() && status.locked() && !status.mine();
 	}
 
 	private static void stopPlayitTunnel()

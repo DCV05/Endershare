@@ -48,13 +48,16 @@ public final class WorldHealth
 		RETRY_COPY, SIGN_IN,
 		/** Lo que hace falta ya tiene su botón en la cabecera: dos iguales en la misma pantalla sobran. */
 		STOP_WORLD,
-		COPY_REPORT, UNDERSTOOD
+		COPY_REPORT, RECONNECT, UNDERSTOOD
 	}
 
 	/** En el orden en que se enseñan: primero lo que más se puede perder. */
 	public enum Kind
 	{
-		CHANGED_BELOW, NOT_THE_HOST, COPY, LITTLE_SPACE, OTHER_COPY, INSIDE
+		CHANGED_BELOW, NOT_THE_HOST, COPY,
+		/** Desde fuera no se puede entrar. */
+		NOT_REACHABLE,
+		LITTLE_SPACE, OTHER_COPY, INSIDE
 	}
 
 	/** Un aviso ya redactado en el idioma de ahora. */
@@ -144,7 +147,7 @@ public final class WorldHealth
 	{
 		synchronized( this )
 		{
-			raised.keySet().removeAll( EnumSet.of( Kind.CHANGED_BELOW, Kind.LITTLE_SPACE ) );
+			raised.keySet().removeAll( EnumSet.of( Kind.CHANGED_BELOW, Kind.LITTLE_SPACE, Kind.NOT_REACHABLE ) );
 			copies = new Copies( copies.last(), copies.failingSince(), copies.failure(), null, copies.told() );
 		}
 		tell();

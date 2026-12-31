@@ -112,7 +112,7 @@ final class HealthBanner extends JPanel
 	{
 		return switch( remedy )
 		{
-			case RETRY_COPY -> tr( "Retry now" );
+			case RETRY_COPY, RECONNECT -> tr( "Retry now" );
 			case SIGN_IN -> tr( "Sign in to GitHub" );
 			case STOP_WORLD -> tr( "Stop world" );
 			case COPY_REPORT -> tr( "Copy report" );

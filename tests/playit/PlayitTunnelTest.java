@@ -37,6 +37,7 @@ class PlayitTunnelTest
 	private int tunnelCreateCalls = 0;
 	private boolean tunnelExists = false;
 	private boolean rejectSecret = false;
+	private volatile int failingCalls = 0;
 
 	@BeforeEach
 	void startApi() throws Exception
@@ -99,6 +100,243 @@ class PlayitTunnelTest
 		IOException failure = assertThrows( IOException.class,
 				() -> PlayitTunnel.ensureTunnel( "secret-key-0123456789-0123456789-xx" ) );
 		assertTrue( failure.getMessage().contains( "invalid authentication" ), failure.getMessage() );
+	}
+
+	// ---- Cortes: el canal de mentira se rompe cuando se le pide -------------
+
+	private final java.util.List<BreakableChannel> opened = new java.util.concurrent.CopyOnWriteArrayList<>();
+	private final java.util.List<String> said = new java.util.concurrent.CopyOnWriteArrayList<>();
+	private volatile boolean answersFromOutside = true;
+	private volatile boolean answersInside      = true;
+	private volatile boolean takenByOther       = false;
+
+	private static final class BreakableChannel extends gg.playit.control.PlayitControlChannel
+	{
+		private volatile String lost;
+		private volatile RuntimeException surprise;
+		private volatile boolean closed;
+
+		@Override
+		public java.util.Optional<gg.playit.messages.ControlFeedReader.ControlFeed> update()
+		{
+			if( surprise != null )
+				throw surprise;
+			try
+			{
+				Thread.sleep( 5 );
+			}
+			catch( InterruptedException stopped )
+			{
+				Thread.currentThread().interrupt();
+			}
+			return java.util.Optional.empty();
+		}
+		@Override
+		public String whyLost()
+		{
+			return lost;
+		}
+		@Override
+		public void close()
+		{
+			closed = true;
+		}
+	}
+
+	private PlayitTunnel fastTunnel()
+	{
+		tunnelExists = true;
+		PlayitTunnel.retryMillis       = 20;
+		PlayitTunnel.checkMillis       = 40;
+		PlayitTunnel.troubledMillis    = 40;
+		PlayitTunnel.noticeAfterMillis = 200;
+		PlayitTunnel.settleMillis      = 0;
+		PlayitTunnel.takenMillis       = 20;
+		app.WorldHealth.current().otherWorld();
+		return new PlayitTunnel( "secret-key-0123456789-0123456789-xx", 25565, said::add, () ->
+		{
+			BreakableChannel channel = new BreakableChannel();
+			opened.add( channel );
+			return channel;
+		}, address -> answersFromOutside, () -> answersInside, () -> takenByOther );
+	}
+
+	@AfterEach
+	void normalPace()
+	{
+		PlayitTunnel.retryMillis       = 5_000;
+		PlayitTunnel.checkMillis       = 60_000;
+		PlayitTunnel.troubledMillis    = 10_000;
+		PlayitTunnel.noticeAfterMillis = 60_000;
+		PlayitTunnel.settleMillis      = 30_000;
+		PlayitTunnel.takenMillis       = 30_000;
+		app.WorldHealth.current().otherWorld();
+	}
+
+	private static void eventually( String what, java.util.function.BooleanSupplier happens ) throws InterruptedException
+	{
+		for( int tries = 0; tries < 500 && !happens.getAsBoolean(); tries++ )
+			Thread.sleep( 10 );
+		assertTrue( happens.getAsBoolean(), what );
+	}
+
+	private static boolean isTold()
+	{
+		return app.WorldHealth.current().has( app.WorldHealth.Kind.NOT_REACHABLE );
+	}
+
+	@Test
+	void aMuteChannelIsClosedAndOpenedAgain() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		tunnel.start();
+		try
+		{
+			eventually( "se abre", () -> opened.size() == 1 );
+			opened.get( 0 ).lost = "playit no contesta";
+			eventually( "se vuelve a abrir", () -> opened.size() == 2 );
+			assertTrue( opened.get( 0 ).closed );
+			eventually( "queda en marcha", () -> tunnel.phase() == PlayitTunnel.Phase.ONLINE );
+			assertFalse( isTold(), "se ha arreglado solo: no se molesta a nadie" );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** Un mensaje que no se entiende mataba el hilo y dejaba la direccion muda. */
+	@Test
+	void aSurpriseDoesNotKillTheTunnel() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		tunnel.start();
+		try
+		{
+			eventually( "se abre", () -> opened.size() == 1 );
+			opened.get( 0 ).surprise = new IllegalStateException( "mensaje raro" );
+			eventually( "se vuelve a abrir", () -> opened.size() == 2 );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** El canal se da por bueno, pero desde fuera no se entra: se reconecta y, si dura, se dice. */
+	@Test
+	void whenNobodyCanJoinItReconnectsAndTellsUntilItWorks() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		tunnel.start();
+		try
+		{
+			eventually( "se abre", () -> opened.size() == 1 && tunnel.publicAddress() != null );
+			answersFromOutside = false;
+			eventually( "vuelve a llamar", () -> opened.size() >= 2 );
+			eventually( "lo dice", PlayitTunnelTest::isTold );
+
+			answersFromOutside = true;
+			eventually( "quita el aviso", () -> !isTold() );
+			eventually( "lo cuenta", () -> said.stream().anyMatch( line -> line.contains( "works again" ) ) );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** Playit tarda en empezar a mandar gente: si se le cuelga cada vez, no acaba nunca. */
+	@Test
+	void aChannelJustOpenedIsGivenTime() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		PlayitTunnel.settleMillis = 60_000;
+		answersFromOutside        = false;
+		tunnel.start();
+		try
+		{
+			eventually( "lo dice", PlayitTunnelTest::isTold );
+			assertEquals( 1, opened.size() );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** Un servidor que no enseña su estado, o que aun esta cargando: el tunel no tiene la culpa. */
+	@Test
+	void aWorldThatDoesNotAnswerInsideIsNotBlamedOnTheTunnel() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		answersFromOutside  = false;
+		answersInside       = false;
+		tunnel.start();
+		try
+		{
+			eventually( "se abre", () -> opened.size() == 1 && tunnel.publicAddress() != null );
+			Thread.sleep( 600 );
+			assertEquals( 1, opened.size() );
+			assertFalse( isTold() );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** Tras un corte largo otro abrio el mundo: la direccion es suya hasta que lo suelte. */
+	@Test
+	void theAddressIsNotTakenFromWhoeverHasTheWorldNow() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		tunnel.start();
+		try
+		{
+			eventually( "se abre", () -> opened.size() == 1 );
+			takenByOther = true;
+			opened.get( 0 ).lost = "playit no contesta";
+			eventually( "se suelta", () -> opened.get( 0 ).closed );
+			Thread.sleep( 300 );
+			assertEquals( 1, opened.size() );
+			takenByOther = false;
+			eventually( "vuelve cuando queda libre", () -> opened.size() == 2 );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	/** La API de playit falla justo al abrir el mundo: sin direccion no habia a quien llamar. */
+	@Test
+	void theAddressIsAskedAgainWhenPlayitFailedAtTheStart() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		failingCalls        = 3;
+		tunnel.start();
+		try
+		{
+			eventually( "consigue la direccion", () -> tunnel.publicAddress() != null );
+		}
+		finally
+		{
+			tunnel.stop();
+		}
+	}
+
+	@Test
+	void stoppingTheWorldLeavesNoNotice() throws Exception
+	{
+		PlayitTunnel tunnel = fastTunnel();
+		tunnel.start();
+		eventually( "se abre", () -> opened.size() == 1 && tunnel.publicAddress() != null );
+		answersFromOutside = false;
+		eventually( "lo dice", PlayitTunnelTest::isTold );
+		tunnel.stop();
+		Thread.sleep( 200 );
+		assertFalse( isTold() );
 	}
 
 	@Test
@@ -208,6 +446,12 @@ class PlayitTunnelTest
 						"{\"status\":\"success\",\"data\":{\"secret_key\":\"secret-key-0123456789-0123456789-xx\"}}" );
 				case "/v1/agents/rundata" ->
 				{
+					if( failingCalls > 0 )
+					{
+						failingCalls--;
+						respond( exchange, 500, "{\"status\":\"error\",\"data\":\"down\"}" );
+						return;
+					}
 					if( rejectSecret )
 					{
 						respond( exchange, 401, "{\"status\":\"error\",\"data\":\"unauthorized\"}" );
